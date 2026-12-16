@@ -22,9 +22,12 @@ from openremedy.plugins.fixers.renovate import RenovateFixer
 from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
 from openremedy.plugins.sandboxes.docker import DockerSandbox
 from openremedy.plugins.sandboxes.local import LocalSandbox
+from openremedy.plugins.scanners.grype import GrypeScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
+from openremedy.plugins.scanners.semgrep import SemgrepScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
 from openremedy.plugins.scm.github import GitHubSCM
+from openremedy.plugins.scm.gitlab import GitLabSCM
 from openremedy.plugins.scm.local_git import LocalGitSCM
 from openremedy.telemetry.trajectory import TrajectoryStore
 
@@ -39,16 +42,24 @@ console = Console()
 def _ingest_reports(
     sarif: list[Path],
     trivy: list[Path],
-    repo_url: str,
+    semgrep: list[Path] | None = None,
+    grype: list[Path] | None = None,
+    repo_url: str = "",
 ) -> list[Finding]:
     findings: list[Finding] = []
     sarif_scanner = SarifScanner()
     trivy_scanner = TrivyScanner()
+    semgrep_scanner = SemgrepScanner()
+    grype_scanner = GrypeScanner()
 
     for path in sarif:
         findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
     for path in trivy:
         findings.extend(trivy_scanner.ingest(path, repo_url=repo_url))
+    for path in semgrep or []:
+        findings.extend(semgrep_scanner.ingest(path, repo_url=repo_url))
+    for path in grype or []:
+        findings.extend(grype_scanner.ingest(path, repo_url=repo_url))
     return findings
 
 
@@ -71,11 +82,13 @@ def detect(
 def plan(
     sarif: list[Path] = typer.Option([], "--sarif", help="SARIF 2.1.0 report(s) (CodeQL, Semgrep, etc.)"),
     trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
+    semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
+    grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
-    findings = _ingest_reports(sarif, trivy, repo_url)
+    findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, repo_url=repo_url)
     units = group_findings(findings, min_severity=min_severity)
 
     table = Table(title=f"OpenRemedy Plan ({len(findings)} findings -> {len(units)} FixUnits)")
@@ -103,21 +116,31 @@ def remediate(
     repo: Path = typer.Option(Path("."), "--repo", help="Local path to target repository"),
     sarif: list[Path] = typer.Option([], "--sarif", help="SARIF 2.1.0 report(s)"),
     trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
+    semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
+    grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
     llm_model: str | None = typer.Option(None, "--llm-model", help="Model name"),
-    github_repo: str | None = typer.Option(None, "--github-repo", help="owner/repo for PR creation"),
+    github_repo: str | None = typer.Option(None, "--github-repo", help="GitHub owner/repo for PR creation"),
     github_api_url: str | None = typer.Option(None, "--github-api-url", help="GitHub or GHE /api/v3 URL"),
+    gitlab_project: str | None = typer.Option(None, "--gitlab-project", help="GitLab group/repo for MR creation"),
+    gitlab_url: str | None = typer.Option(None, "--gitlab-url", help="GitLab.com or self-hosted GitLab URL"),
     dry_run: bool = typer.Option(True, "--dry-run/--open-pr", help="Export verified patches locally or open PRs"),
     max_prs: int = typer.Option(3, "--max-prs", help="Maximum PRs per run"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
-    findings = _ingest_reports(sarif, trivy, repo_url=github_repo or str(repo))
+    findings = _ingest_reports(
+        sarif,
+        trivy,
+        semgrep=semgrep,
+        grype=grype,
+        repo_url=github_repo or gitlab_project or str(repo),
+    )
     if not findings:
-        console.print("[yellow]No findings ingested. Pass --sarif and/or --trivy reports.[/yellow]")
+        console.print("[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, or --grype reports.[/yellow]")
         raise typer.Exit(code=0)
 
     fixers = {
@@ -131,11 +154,12 @@ def remediate(
         fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
 
     verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
-    scm = (
-        GitHubSCM(repo=github_repo, api_base_url=github_api_url)
-        if (not dry_run and github_repo)
-        else LocalGitSCM()
-    )
+    if not dry_run and github_repo:
+        scm = GitHubSCM(repo=github_repo, api_base_url=github_api_url)
+    elif not dry_run and gitlab_project:
+        scm = GitLabSCM(project_path=gitlab_project, gitlab_url=gitlab_url)
+    else:
+        scm = LocalGitSCM()
 
     orchestrator = RemediationOrchestrator(
         fixers=fixers,

@@ -64,6 +64,8 @@ openremedy = "openremedy.cli.main:app"
 [project.entry-points."openremedy.scanners"]
 sarif = "openremedy.plugins.scanners.sarif:SarifScanner"
 trivy = "openremedy.plugins.scanners.trivy:TrivyScanner"
+semgrep = "openremedy.plugins.scanners.semgrep:SemgrepScanner"
+grype = "openremedy.plugins.scanners.grype:GrypeScanner"
 
 [project.entry-points."openremedy.fixers"]
 deterministic_bump = "openremedy.plugins.fixers.deterministic:DeterministicBumpFixer"
@@ -78,6 +80,7 @@ local = "openremedy.plugins.sandboxes.local:LocalSandbox"
 
 [project.entry-points."openremedy.scm"]
 github = "openremedy.plugins.scm.github:GitHubSCM"
+gitlab = "openremedy.plugins.scm.gitlab:GitLabSCM"
 local_git = "openremedy.plugins.scm.local_git:LocalGitSCM"
 
 [tool.hatch.build.targets.wheel]
