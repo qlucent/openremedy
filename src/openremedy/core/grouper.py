@@ -31,11 +31,11 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
         return FixStrategy.SUGGEST_ONLY
 
     if domain == Domain.CONTAINER:
-        # Container OS packages or base images prefer Renovate/Copacetic when fixed versions exist
+        # Container OS packages or base images prefer Copacetic when image digest + fixed versions exist
         if any(f.image_ref for f in findings) and any(f.fixed_version for f in findings):
             return FixStrategy.COPACETIC
         if any(f.manifest_path and "dockerfile" in f.manifest_path.lower() for f in findings):
-            return FixStrategy.RENOVATE
+            return FixStrategy.DOCKERFILE_FIX
         return FixStrategy.LLM_AGENT
 
     if domain == Domain.CODE:

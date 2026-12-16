@@ -1,0 +1,3 @@
+name: docker
+build_cmd: "python -c \"txt=open('Dockerfile').read(); assert 'FROM ' in txt\""
+test_cmd: "python -c \"txt=open('Dockerfile').read(); assert 'USER appuser' in txt\""

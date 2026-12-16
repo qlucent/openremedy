@@ -15,7 +15,10 @@ class RenovateFixer:
     name = "renovate"
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
-        return fix_unit.domain in {Domain.PACKAGE, Domain.CONTAINER}
+        return shutil.which("renovate") is not None and fix_unit.domain in {
+            Domain.PACKAGE,
+            Domain.CONTAINER,
+        }
 
     def propose_fix(
         self,

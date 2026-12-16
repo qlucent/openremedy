@@ -19,7 +19,12 @@ class CopaceticFixer:
         self.patched_tag_suffix = patched_tag_suffix
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
-        return fix_unit.domain == Domain.CONTAINER and any(f.image_ref for f in fix_unit.findings)
+        return (
+            shutil.which("copa") is not None
+            and self.trivy_report_path is not None
+            and fix_unit.domain == Domain.CONTAINER
+            and any(f.image_ref for f in fix_unit.findings)
+        )
 
     def propose_fix(
         self,

@@ -37,6 +37,7 @@ class Severity(StrEnum):
 
 class FixStrategy(StrEnum):
     DETERMINISTIC_BUMP = "deterministic_bump"
+    DOCKERFILE_FIX = "dockerfile_fix"
     RENOVATE = "renovate"
     COPACETIC = "copacetic"
     LLM_AGENT = "llm_agent"

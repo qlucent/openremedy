@@ -9,12 +9,14 @@ from rich.console import Console
 from rich.table import Table
 
 from openremedy import __version__
+from openremedy.core.evaluator import run_benchmark_suite
 from openremedy.core.grouper import group_findings
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.fixers.copacetic import CopaceticFixer
 from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
+from openremedy.plugins.fixers.dockerfile import DockerfileFixer
 from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
 from openremedy.plugins.fixers.renovate import RenovateFixer
 from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
@@ -120,6 +122,7 @@ def remediate(
 
     fixers = {
         "deterministic_bump": DeterministicBumpFixer(),
+        "dockerfile_fix": DockerfileFixer(),
         "renovate": RenovateFixer(),
         "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
     }
@@ -172,6 +175,70 @@ def export_dataset(
         else store.export_sft_jsonl(output)
     )
     console.print(f"[green]Exported {count} {fmt.upper()} training record(s) to {output}[/green]")
+
+
+@app.command("eval")
+def eval_benchmarks(
+    benchmarks_dir: Path = typer.Option(Path("benchmarks"), "--benchmarks-dir", help="Benchmark suite directory"),
+    sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
+    enable_llm: bool = typer.Option(False, "--enable-llm", help="Evaluate an OpenAI-compatible LLM fixer"),
+    llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
+    llm_model: str | None = typer.Option(None, "--llm-model", help="Model name to evaluate"),
+    min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Optional path to write JSON scorecard"),
+) -> None:
+    """Run the multi-language vulnerability remediation benchmark suite and print a pass-rate scorecard."""
+    fixers = {
+        "deterministic_bump": DeterministicBumpFixer(),
+        "dockerfile_fix": DockerfileFixer(),
+        "renovate": RenovateFixer(),
+        "copacetic": CopaceticFixer(),
+    }
+    if enable_llm:
+        llm = OpenAICompatLLM(base_url=llm_base_url, default_model=llm_model)
+        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
+
+    verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
+    report = run_benchmark_suite(
+        benchmarks_dir=benchmarks_dir,
+        fixers=fixers,
+        sandbox=verifier,
+        min_severity=min_severity,
+        model_name=llm_model if enable_llm else "deterministic-only",
+    )
+
+    table = Table(title=f"OpenRemedy Eval Scorecard ({report.model_name})")
+    table.add_column("Benchmark", style="cyan", no_wrap=True)
+    table.add_column("Ecosystem", no_wrap=True)
+    table.add_column("Units", justify="right")
+    table.add_column("Verified", justify="right", style="green")
+    table.add_column("Failed", justify="right", style="red")
+    table.add_column("Skipped", justify="right", style="yellow")
+    table.add_column("Pass Rate", justify="right")
+    table.add_column("Time (s)", justify="right")
+
+    for r in report.results:
+        table.add_row(
+            r.benchmark,
+            r.ecosystem,
+            str(r.fix_units_total),
+            str(r.verified_count),
+            str(r.failed_count),
+            str(r.skipped_count),
+            f"{r.pass_rate:.1f}%",
+            f"{r.duration_seconds:.2f}",
+        )
+    console.print(table)
+    console.print(
+        f"[bold]Overall Attempted Pass Rate:[/bold] {report.overall_pass_rate:.1f}% "
+        f"({report.total_verified}/{report.total_verified + report.total_failed} verified, "
+        f"{report.total_skipped} skipped)"
+    )
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote JSON eval report to {json_out}[/green]")
 
 
 if __name__ == "__main__":

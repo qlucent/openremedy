@@ -67,6 +67,7 @@ trivy = "openremedy.plugins.scanners.trivy:TrivyScanner"
 
 [project.entry-points."openremedy.fixers"]
 deterministic_bump = "openremedy.plugins.fixers.deterministic:DeterministicBumpFixer"
+dockerfile_fix = "openremedy.plugins.fixers.dockerfile:DockerfileFixer"
 renovate = "openremedy.plugins.fixers.renovate:RenovateFixer"
 copacetic = "openremedy.plugins.fixers.copacetic:CopaceticFixer"
 llm_agent = "openremedy.plugins.fixers.llm_agent:LLMAgentFixer"
