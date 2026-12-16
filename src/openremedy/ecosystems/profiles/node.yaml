@@ -1,0 +1,15 @@
+name: node
+detectors:
+  - file: pnpm-lock.yaml
+    tool: pnpm
+    image: node:22-slim
+    build_cmd: "pnpm install --frozen-lockfile"
+    test_cmd: "pnpm test"
+  - file: package.json
+    tool: npm
+    image: node:22-slim
+    build_cmd: "npm ci --ignore-scripts"
+    test_cmd: "npm test"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."
+  code: "codeql database analyze --format=sarif-latest"

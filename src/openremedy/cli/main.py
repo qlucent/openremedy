@@ -1,0 +1,178 @@
+"""OpenRemedy CLI: remediate, plan, detect, and export fine-tuning datasets."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from openremedy import __version__
+from openremedy.core.grouper import group_findings
+from openremedy.core.models import Finding, Severity
+from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
+from openremedy.ecosystems.detector import detect_ecosystem
+from openremedy.plugins.fixers.copacetic import CopaceticFixer
+from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
+from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
+from openremedy.plugins.fixers.renovate import RenovateFixer
+from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
+from openremedy.plugins.sandboxes.docker import DockerSandbox
+from openremedy.plugins.sandboxes.local import LocalSandbox
+from openremedy.plugins.scanners.sarif import SarifScanner
+from openremedy.plugins.scanners.trivy import TrivyScanner
+from openremedy.plugins.scm.github import GitHubSCM
+from openremedy.plugins.scm.local_git import LocalGitSCM
+from openremedy.telemetry.trajectory import TrajectoryStore
+
+app = typer.Typer(
+    name="openremedy",
+    help="Open-source, verification-gated E2E vulnerability remediation CLI.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+def _ingest_reports(
+    sarif: list[Path],
+    trivy: list[Path],
+    repo_url: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    sarif_scanner = SarifScanner()
+    trivy_scanner = TrivyScanner()
+
+    for path in sarif:
+        findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
+    for path in trivy:
+        findings.extend(trivy_scanner.ingest(path, repo_url=repo_url))
+    return findings
+
+
+@app.command()
+def version() -> None:
+    """Show OpenRemedy version."""
+    console.print(f"openremedy {__version__}")
+
+
+@app.command()
+def detect(
+    repo: Path = typer.Option(Path("."), "--repo", help="Path to target repository"),
+) -> None:
+    """Auto-detect repository ecosystem and build/test profile."""
+    profile = detect_ecosystem(repo)
+    console.print_json(data=profile)
+
+
+@app.command()
+def plan(
+    sarif: list[Path] = typer.Option([], "--sarif", help="SARIF 2.1.0 report(s) (CodeQL, Semgrep, etc.)"),
+    trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
+    repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
+    min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+) -> None:
+    """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
+    findings = _ingest_reports(sarif, trivy, repo_url)
+    units = group_findings(findings, min_severity=min_severity)
+
+    table = Table(title=f"OpenRemedy Plan ({len(findings)} findings -> {len(units)} FixUnits)")
+    table.add_column("FixUnit ID", style="cyan", no_wrap=True)
+    table.add_column("Domain", no_wrap=True)
+    table.add_column("Max Sev", no_wrap=True)
+    table.add_column("Priority", justify="right", no_wrap=True)
+    table.add_column("Strategy", style="green", no_wrap=True)
+    table.add_column("Summary")
+
+    for u in units:
+        table.add_row(
+            u.id,
+            u.domain.value,
+            u.max_severity.value.upper(),
+            str(u.priority_score),
+            u.recommended_strategy.value,
+            u.summary,
+        )
+    console.print(table)
+
+
+@app.command()
+def remediate(
+    repo: Path = typer.Option(Path("."), "--repo", help="Local path to target repository"),
+    sarif: list[Path] = typer.Option([], "--sarif", help="SARIF 2.1.0 report(s)"),
+    trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
+    sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
+    enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
+    llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
+    llm_model: str | None = typer.Option(None, "--llm-model", help="Model name"),
+    github_repo: str | None = typer.Option(None, "--github-repo", help="owner/repo for PR creation"),
+    github_api_url: str | None = typer.Option(None, "--github-api-url", help="GitHub or GHE /api/v3 URL"),
+    dry_run: bool = typer.Option(True, "--dry-run/--open-pr", help="Export verified patches locally or open PRs"),
+    max_prs: int = typer.Option(3, "--max-prs", help="Maximum PRs per run"),
+    min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+    trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
+) -> None:
+    """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
+    findings = _ingest_reports(sarif, trivy, repo_url=github_repo or str(repo))
+    if not findings:
+        console.print("[yellow]No findings ingested. Pass --sarif and/or --trivy reports.[/yellow]")
+        raise typer.Exit(code=0)
+
+    fixers = {
+        "deterministic_bump": DeterministicBumpFixer(),
+        "renovate": RenovateFixer(),
+        "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
+    }
+    if enable_llm:
+        llm = OpenAICompatLLM(base_url=llm_base_url, default_model=llm_model)
+        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
+
+    verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
+    scm = (
+        GitHubSCM(repo=github_repo, api_base_url=github_api_url)
+        if (not dry_run and github_repo)
+        else LocalGitSCM()
+    )
+
+    orchestrator = RemediationOrchestrator(
+        fixers=fixers,
+        sandbox=verifier,
+        scm=scm,
+        trajectory_store=TrajectoryStore(trajectory_file),
+        config=OrchestratorConfig(
+            min_severity=min_severity,
+            max_prs_per_run=max_prs,
+            dry_run=dry_run,
+        ),
+    )
+
+    outcomes = orchestrator.run(findings, workspace_dir=repo)
+    table = Table(title="OpenRemedy Remediation Results")
+    table.add_column("FixUnit", style="cyan")
+    table.add_column("Status")
+    table.add_column("Output / PR")
+    table.add_column("Details")
+
+    for o in outcomes:
+        table.add_row(o.fix_unit.id, o.status, o.pr_url or "-", o.message)
+    console.print(table)
+
+
+@app.command("export-dataset")
+def export_dataset(
+    trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--input"),
+    fmt: str = typer.Option("sft", "--format", help="Dataset format: 'sft' or 'dpo'"),
+    output: Path = typer.Option(Path("trajectories/dataset.jsonl"), "--output"),
+) -> None:
+    """Export logged remediation trajectories into SFT or DPO fine-tuning JSONL datasets."""
+    store = TrajectoryStore(trajectory_file)
+    count = (
+        store.export_dpo_pairs_jsonl(output)
+        if fmt == "dpo"
+        else store.export_sft_jsonl(output)
+    )
+    console.print(f"[green]Exported {count} {fmt.upper()} training record(s) to {output}[/green]")
+
+
+if __name__ == "__main__":
+    app()

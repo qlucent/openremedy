@@ -1,0 +1,15 @@
+name: python
+detectors:
+  - file: pyproject.toml
+    tool: pytest
+    image: python:3.12-slim
+    build_cmd: "python -m compileall -q ."
+    test_cmd: "pytest -q"
+  - file: requirements.txt
+    tool: pip
+    image: python:3.12-slim
+    build_cmd: "python -m compileall -q ."
+    test_cmd: "pytest -q"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."
+  code: "codeql database analyze --format=sarif-latest"

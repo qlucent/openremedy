@@ -1,0 +1,3 @@
+name: python
+build_cmd: "python -m py_compile app.py"
+test_cmd: "python test_sqli.py"

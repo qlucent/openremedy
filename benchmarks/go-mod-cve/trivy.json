@@ -1,0 +1,24 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "go.mod",
+      "Class": "lang-pkgs",
+      "Type": "gomod",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2023-44487",
+          "PkgName": "golang.org/x/net",
+          "InstalledVersion": "v0.16.0",
+          "FixedVersion": "0.17.0",
+          "Severity": "HIGH",
+          "Title": "HTTP/2 Rapid Reset Attack (DoS)",
+          "Description": "Malicious HTTP/2 clients can cause excessive CPU consumption via stream resets.",
+          "CweIDs": ["CWE-400"]
+        }
+      ]
+    }
+  ]
+}

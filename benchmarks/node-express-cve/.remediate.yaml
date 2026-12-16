@@ -1,0 +1,3 @@
+name: node
+build_cmd: "python -c \"import json; json.load(open('package.json')); print('package.json valid JSON')\""
+test_cmd: "python -c \"import json; d=json.load(open('package.json'))['dependencies']; assert d['express']!='^4.18.2' or d['axios']!='1.5.1'\""

@@ -1,0 +1,9 @@
+name: docker
+detectors:
+  - file: Dockerfile
+    tool: docker
+    image: docker:27-cli
+    build_cmd: "docker build --no-cache -t openremedy-verify:tmp ."
+    test_cmd: "trivy image --exit-code 1 --severity HIGH,CRITICAL openremedy-verify:tmp"
+rescan_commands:
+  container: "trivy config --exit-code 1 ."

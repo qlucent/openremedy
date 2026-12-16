@@ -1,0 +1,104 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openremedy"
+version = "0.1.0"
+description = "Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane (Packages, Containers, Code)."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+authors = [{ name = "qlucent" }]
+
+[project.urls]
+Homepage = "https://github.com/qlucent/openremedy"
+Repository = "https://github.com/qlucent/openremedy"
+Issues = "https://github.com/qlucent/openremedy/issues"
+keywords = [
+    "appsec",
+    "prodsec",
+    "devsecops",
+    "vulnerability-remediation",
+    "sarif",
+    "trivy",
+    "codeql",
+    "sbom",
+    "auto-pr",
+    "llm-agent",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = [
+    "pydantic>=2.7.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "PyYAML>=6.0.1",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+    "mypy>=1.11.0",
+    "types-PyYAML>=6.0.12",
+]
+server = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[project.scripts]
+openremedy = "openremedy.cli.main:app"
+
+[project.entry-points."openremedy.scanners"]
+sarif = "openremedy.plugins.scanners.sarif:SarifScanner"
+trivy = "openremedy.plugins.scanners.trivy:TrivyScanner"
+
+[project.entry-points."openremedy.fixers"]
+deterministic_bump = "openremedy.plugins.fixers.deterministic:DeterministicBumpFixer"
+renovate = "openremedy.plugins.fixers.renovate:RenovateFixer"
+copacetic = "openremedy.plugins.fixers.copacetic:CopaceticFixer"
+llm_agent = "openremedy.plugins.fixers.llm_agent:LLMAgentFixer"
+
+[project.entry-points."openremedy.sandboxes"]
+docker = "openremedy.plugins.sandboxes.docker:DockerSandbox"
+local = "openremedy.plugins.sandboxes.local:LocalSandbox"
+
+[project.entry-points."openremedy.scm"]
+github = "openremedy.plugins.scm.github:GitHubSCM"
+local_git = "openremedy.plugins.scm.local_git:LocalGitSCM"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openremedy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/openremedy/cli/main.py" = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true

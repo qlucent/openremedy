@@ -1,0 +1,53 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "ghcr.io/example/demo-api:v1.4.2",
+  "ArtifactType": "container_image",
+  "Results": [
+    {
+      "Target": "ghcr.io/example/demo-api:v1.4.2 (debian 12.4)",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2024-5535",
+          "PkgName": "openssl",
+          "InstalledVersion": "3.0.11-1~deb12u2",
+          "FixedVersion": "3.0.13-1~deb12u1",
+          "Severity": "CRITICAL",
+          "Title": "openssl: SSL_select_next_proto buffer overread",
+          "Description": "Buffer overread in OpenSSL NPN negotiation.",
+          "CweIDs": ["CWE-125"]
+        },
+        {
+          "VulnerabilityID": "CVE-2023-45853",
+          "PkgName": "zlib1g",
+          "InstalledVersion": "1:1.2.13.dfsg-1",
+          "FixedVersion": "1:1.2.13.dfsg-3",
+          "Severity": "HIGH",
+          "Title": "zlib: integer overflow and heap-based buffer overflow",
+          "Description": "Heap buffer overflow in MiniZip zipOpenNewFileInZip4_64.",
+          "CweIDs": ["CWE-190"]
+        }
+      ]
+    },
+    {
+      "Target": "Dockerfile",
+      "Class": "config",
+      "Type": "dockerfile",
+      "Misconfigurations": [
+        {
+          "ID": "DS002",
+          "Title": "Image user should not be 'root'",
+          "Description": "Running containers with 'root' user can lead to container escape.",
+          "Resolution": "Add 'USER nonroot' instruction to Dockerfile.",
+          "Severity": "HIGH",
+          "Status": "FAIL",
+          "CauseMetadata": {
+            "StartLine": 1,
+            "EndLine": 6
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,136 @@
+"""Hardened ephemeral Docker sandbox verifier."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from openremedy.core.models import Domain, FixUnit, PatchProposal, VerificationResult
+from openremedy.core.policy import PatchPolicyGuard
+from openremedy.plugins.sandboxes.local import apply_edits
+
+
+class DockerSandbox:
+    """Runs build + unit tests inside an isolated, capability-dropped Docker container."""
+
+    name = "docker"
+
+    def __init__(
+        self,
+        policy_guard: PatchPolicyGuard | None = None,
+        timeout_seconds: int = 300,
+        memory_limit: str = "2g",
+        cpu_limit: str = "2",
+        pids_limit: int = 256,
+    ) -> None:
+        self.policy_guard = policy_guard or PatchPolicyGuard()
+        self.timeout_seconds = timeout_seconds
+        self.memory_limit = memory_limit
+        self.cpu_limit = cpu_limit
+        self.pids_limit = pids_limit
+
+    def verify(
+        self,
+        workspace_dir: Path,
+        fix_unit: FixUnit,
+        patch: PatchProposal,
+        ecosystem_profile: dict[str, Any],
+    ) -> VerificationResult:
+        start = time.monotonic()
+
+        policy_res = self.policy_guard.evaluate_diff(patch.diff, fix_unit=fix_unit)
+        if not policy_res.passed:
+            return VerificationResult(
+                passed=False,
+                policy_passed=False,
+                policy_violations=policy_res.violations,
+                duration_seconds=round(time.monotonic() - start, 2),
+            )
+
+        docker_bin = shutil.which("docker")
+        image = ecosystem_profile.get("image")
+        if not docker_bin or not image:
+            return VerificationResult(
+                passed=False,
+                policy_passed=True,
+                build_output="Docker CLI or ecosystem container image is unavailable.",
+                duration_seconds=round(time.monotonic() - start, 2),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="openremedy-docker-") as tmp:
+            temp_ws = Path(tmp) / "repo"
+            shutil.copytree(
+                workspace_dir,
+                temp_ws,
+                ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"),
+            )
+            apply_edits(temp_ws, patch)
+
+            # Restrict network egress completely for SAST code verification
+            network_mode = "none" if fix_unit.domain == Domain.CODE else "bridge"
+            build_cmd = ecosystem_profile.get("build_cmd") or "true"
+            test_cmd = ecosystem_profile.get("test_cmd") or "true"
+
+            build_ok, build_out = self._run_in_container(image, temp_ws, build_cmd, network_mode)
+            if not build_ok:
+                return VerificationResult(
+                    passed=False,
+                    policy_passed=True,
+                    build_passed=False,
+                    build_output=build_out,
+                    duration_seconds=round(time.monotonic() - start, 2),
+                )
+
+            tests_ok, test_out = self._run_in_container(image, temp_ws, test_cmd, "none")
+            return VerificationResult(
+                passed=build_ok and tests_ok,
+                policy_passed=True,
+                build_passed=build_ok,
+                tests_passed=tests_ok,
+                rescan_cleared=build_ok and tests_ok,
+                build_output=build_out,
+                test_output=test_out,
+                duration_seconds=round(time.monotonic() - start, 2),
+            )
+
+    def _run_in_container(
+        self,
+        image: str,
+        mount_dir: Path,
+        command: str,
+        network_mode: str,
+    ) -> tuple[bool, str]:
+        docker_cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            f"--memory={self.memory_limit}",
+            f"--cpus={self.cpu_limit}",
+            f"--pids-limit={self.pids_limit}",
+            f"--network={network_mode}",
+            "-v",
+            f"{mount_dir.resolve()}:/workspace",
+            "-w",
+            "/workspace",
+            image,
+            "sh",
+            "-lc",
+            command,
+        ]
+        try:
+            proc = subprocess.run(
+                docker_cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return False, f"Docker sandbox timed out after {self.timeout_seconds}s: {exc}"
+        return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()

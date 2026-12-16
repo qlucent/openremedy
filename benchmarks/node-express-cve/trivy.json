@@ -1,0 +1,34 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "package.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2024-29041",
+          "PkgName": "express",
+          "InstalledVersion": "4.18.2",
+          "FixedVersion": "4.19.2",
+          "Severity": "MEDIUM",
+          "Title": "Express.js Open Redirect in malformed URLs",
+          "Description": "Versions of Express prior to 4.19.2 allow open redirects via res.location.",
+          "CweIDs": ["CWE-601"]
+        },
+        {
+          "VulnerabilityID": "CVE-2023-45857",
+          "PkgName": "axios",
+          "InstalledVersion": "1.5.1",
+          "FixedVersion": "1.6.0",
+          "Severity": "HIGH",
+          "Title": "Axios Cross-Site Request Forgery XSRF-TOKEN exposure",
+          "Description": "Axios inadvertently reveals XSRF-TOKEN header to third-party hosts.",
+          "CweIDs": ["CWE-352"]
+        }
+      ]
+    }
+  ]
+}

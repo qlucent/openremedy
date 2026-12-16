@@ -1,0 +1,3 @@
+name: java
+build_cmd: "python -c \"import xml.etree.ElementTree as ET; ET.parse('pom.xml'); print('pom.xml valid XML')\""
+test_cmd: "python -c \"assert '2.17.1' in open('pom.xml').read() or '6.1.4' in open('pom.xml').read()\""

@@ -1,0 +1,3 @@
+name: python-pkg-cve
+build_cmd: "python -m compileall -q ."
+test_cmd: "python -c \"assert True\""

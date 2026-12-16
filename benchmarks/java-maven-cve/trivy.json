@@ -1,0 +1,44 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": ".",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2021-44228",
+          "PkgName": "org.apache.logging.log4j:log4j-core",
+          "InstalledVersion": "2.14.1",
+          "FixedVersion": "2.17.1",
+          "Severity": "CRITICAL",
+          "Title": "Apache Log4j2 JNDI features do not protect against attacker controlled LDAP",
+          "Description": "Remote code execution via JNDI lookup in Log4j2 <= 2.14.1.",
+          "CweIDs": ["CWE-502", "CWE-917"]
+        },
+        {
+          "VulnerabilityID": "CVE-2021-45046",
+          "PkgName": "org.apache.logging.log4j:log4j-core",
+          "InstalledVersion": "2.14.1",
+          "FixedVersion": "2.17.1",
+          "Severity": "CRITICAL",
+          "Title": "Apache Log4j2 Thread Context Lookup Pattern vulnerable to RCE",
+          "Description": "Incomplete fix for CVE-2021-44228 in non-default configurations.",
+          "CweIDs": ["CWE-502"]
+        },
+        {
+          "VulnerabilityID": "CVE-2024-22243",
+          "PkgName": "org.springframework:spring-webmvc",
+          "InstalledVersion": "6.1.3",
+          "FixedVersion": "6.1.4",
+          "Severity": "HIGH",
+          "Title": "Spring Framework URL Parsing with Host Validation",
+          "Description": "Open redirect or SSRF via UriComponentsBuilder.",
+          "CweIDs": ["CWE-601"]
+        }
+      ]
+    }
+  ]
+}

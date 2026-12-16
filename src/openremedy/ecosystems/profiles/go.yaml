@@ -1,0 +1,10 @@
+name: go
+detectors:
+  - file: go.mod
+    tool: go
+    image: golang:1.23-alpine
+    build_cmd: "go build ./..."
+    test_cmd: "go test ./..."
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."
+  code: "codeql database analyze --format=sarif-latest"

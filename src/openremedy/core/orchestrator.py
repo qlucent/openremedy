@@ -1,0 +1,255 @@
+"""End-to-end verification-gated remediation orchestrator."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from openremedy.core.grouper import group_findings
+from openremedy.core.models import (
+    Finding,
+    FixStrategy,
+    FixUnit,
+    PatchProposal,
+    RemediationOutcome,
+    Severity,
+    TrajectoryRecord,
+    TrajectoryStep,
+)
+from openremedy.ecosystems.detector import detect_ecosystem
+from openremedy.plugins.base import FixerPlugin, SandboxPlugin, SCMPlugin
+from openremedy.telemetry.trajectory import TrajectoryStore
+
+
+@dataclass(slots=True)
+class OrchestratorConfig:
+    min_severity: Severity = Severity.MEDIUM
+    max_retries: int = 2
+    max_prs_per_run: int = 3
+    dry_run: bool = True
+    draft_pr: bool = False
+    skip_unfixed_packages: bool = True
+
+
+class RemediationOrchestrator:
+    """Runs the deterministic-first -> LLM-fallback -> sandbox-verify -> PR -> trajectory loop."""
+
+    def __init__(
+        self,
+        fixers: dict[str, FixerPlugin],
+        sandbox: SandboxPlugin,
+        scm: SCMPlugin,
+        trajectory_store: TrajectoryStore | None = None,
+        config: OrchestratorConfig | None = None,
+    ) -> None:
+        self.fixers = fixers
+        self.sandbox = sandbox
+        self.scm = scm
+        self.trajectory_store = trajectory_store
+        self.config = config or OrchestratorConfig()
+
+    def plan(self, findings: list[Finding]) -> list[FixUnit]:
+        return group_findings(
+            findings,
+            min_severity=self.config.min_severity,
+            skip_unfixed_packages=self.config.skip_unfixed_packages,
+        )
+
+    def run(self, findings: list[Finding], workspace_dir: Path) -> list[RemediationOutcome]:
+        fix_units = self.plan(findings)
+        ecosystem_profile = detect_ecosystem(workspace_dir)
+        outcomes: list[RemediationOutcome] = []
+        opened_count = 0
+
+        for unit in fix_units:
+            if opened_count >= self.config.max_prs_per_run:
+                outcomes.append(
+                    RemediationOutcome(
+                        fix_unit=unit,
+                        status="skipped",
+                        message=f"PR cap reached ({self.config.max_prs_per_run} per run).",
+                    )
+                )
+                continue
+
+            outcome = self.remediate_unit(unit, workspace_dir, ecosystem_profile)
+            if outcome.status in {"pr_opened", "dry_run_verified"}:
+                opened_count += 1
+            outcomes.append(outcome)
+
+        return outcomes
+
+    def remediate_unit(
+        self,
+        unit: FixUnit,
+        workspace_dir: Path,
+        ecosystem_profile: dict,
+    ) -> RemediationOutcome:
+        if unit.recommended_strategy == FixStrategy.SUGGEST_ONLY:
+            return RemediationOutcome(
+                fix_unit=unit,
+                status="suggest_only",
+                message="No automated fix strategy available; flagged for manual/VEX review.",
+            )
+
+        fixer_chain = self._resolve_fixer_chain(unit)
+        if not fixer_chain:
+            return RemediationOutcome(
+                fix_unit=unit,
+                status="skipped",
+                message=f"No configured fixer plugin available for strategy '{unit.recommended_strategy.value}'.",
+            )
+
+        last_patch: PatchProposal | None = None
+        last_verification = None
+        last_trajectory_id: str | None = None
+
+        for fixer in fixer_chain:
+            feedback: str | None = None
+            max_attempts = 1 if fixer.name != "llm_agent" else (1 + self.config.max_retries)
+
+            for attempt in range(1, max_attempts + 1):
+                traj_id = f"TRJ-{uuid.uuid4().hex[:12]}"
+                last_trajectory_id = traj_id
+                steps: list[TrajectoryStep] = []
+
+                patch = fixer.propose_fix(unit, workspace_dir, feedback=feedback)
+                if patch is None:
+                    steps.append(
+                        TrajectoryStep(
+                            step=1,
+                            action=f"propose_fix:{fixer.name}",
+                            input_summary=unit.summary,
+                            output_summary="Fixer returned no candidate patch.",
+                            passed=False,
+                        )
+                    )
+                    self._record_trajectory(
+                        TrajectoryRecord(
+                            trajectory_id=traj_id,
+                            fix_unit_id=unit.id,
+                            domain=unit.domain,
+                            ecosystem=str(ecosystem_profile.get("name", "unknown")),
+                            fixer_used=fixer.name,
+                            attempts=attempt,
+                            steps=steps,
+                            failure_reasons=["no_patch_generated"],
+                        )
+                    )
+                    break  # Move to next fallback fixer in chain
+
+                last_patch = patch
+                steps.append(
+                    TrajectoryStep(
+                        step=1,
+                        action=f"propose_fix:{fixer.name}",
+                        input_summary=unit.summary,
+                        output_summary=f"Generated patch ({len(patch.edits)} edit(s))",
+                        passed=True,
+                    )
+                )
+
+                verification = self.sandbox.verify(workspace_dir, unit, patch, ecosystem_profile)
+                last_verification = verification
+                steps.append(
+                    TrajectoryStep(
+                        step=2,
+                        action=f"verify:{self.sandbox.name}",
+                        input_summary=str(ecosystem_profile.get("name", "unknown")),
+                        output_summary="PASS" if verification.passed else verification.feedback_summary[:500],
+                        passed=verification.passed,
+                    )
+                )
+
+                failure_reasons: list[str] = []
+                if not verification.policy_passed:
+                    failure_reasons.extend(verification.policy_violations)
+                if not verification.build_passed:
+                    failure_reasons.append("build_failed")
+                if not verification.tests_passed:
+                    failure_reasons.append("tests_failed")
+
+                if verification.passed:
+                    pr_url = self.scm.create_or_update_pr(
+                        workspace_dir=workspace_dir,
+                        fix_unit=unit,
+                        patch=patch,
+                        verification=verification,
+                        draft=self.config.draft_pr,
+                    )
+                    self._record_trajectory(
+                        TrajectoryRecord(
+                            trajectory_id=traj_id,
+                            fix_unit_id=unit.id,
+                            domain=unit.domain,
+                            ecosystem=str(ecosystem_profile.get("name", "unknown")),
+                            fixer_used=fixer.name,
+                            model_name=patch.model_name,
+                            attempts=attempt,
+                            steps=steps,
+                            candidate_diff=patch.diff,
+                            build_passed=verification.build_passed,
+                            tests_passed=verification.tests_passed,
+                            rescan_cleared=verification.rescan_cleared,
+                            policy_guard_passed=verification.policy_passed,
+                            pr_url=pr_url,
+                        )
+                    )
+                    return RemediationOutcome(
+                        fix_unit=unit,
+                        status="dry_run_verified" if self.config.dry_run else "pr_opened",
+                        patch=patch,
+                        verification=verification,
+                        pr_url=pr_url,
+                        trajectory_id=traj_id,
+                        message=f"Verified via {fixer.name} (attempt {attempt}).",
+                    )
+
+                # Record failed attempt for DPO/GRPO learning and feed error back for retry
+                self._record_trajectory(
+                    TrajectoryRecord(
+                        trajectory_id=traj_id,
+                        fix_unit_id=unit.id,
+                        domain=unit.domain,
+                        ecosystem=str(ecosystem_profile.get("name", "unknown")),
+                        fixer_used=fixer.name,
+                        model_name=patch.model_name,
+                        attempts=attempt,
+                        steps=steps,
+                        candidate_diff=patch.diff,
+                        build_passed=verification.build_passed,
+                        tests_passed=verification.tests_passed,
+                        rescan_cleared=verification.rescan_cleared,
+                        policy_guard_passed=verification.policy_passed,
+                        failure_reasons=failure_reasons,
+                    )
+                )
+                feedback = verification.feedback_summary
+
+        return RemediationOutcome(
+            fix_unit=unit,
+            status="failed",
+            patch=last_patch,
+            verification=last_verification,
+            trajectory_id=last_trajectory_id,
+            message="All remediation attempts failed verification.",
+        )
+
+    def _resolve_fixer_chain(self, unit: FixUnit) -> list[FixerPlugin]:
+        preferred = unit.recommended_strategy.value
+        ordered_names = [preferred]
+        # Deterministic-first fallback chain -> LLM agent if mechanical patch breaks build/tests
+        if preferred != "llm_agent" and "llm_agent" in self.fixers:
+            ordered_names.append("llm_agent")
+
+        chain: list[FixerPlugin] = []
+        for name in ordered_names:
+            plugin = self.fixers.get(name)
+            if plugin and plugin.can_handle(unit):
+                chain.append(plugin)
+        return chain
+
+    def _record_trajectory(self, record: TrajectoryRecord) -> None:
+        if self.trajectory_store is not None:
+            self.trajectory_store.record(record)

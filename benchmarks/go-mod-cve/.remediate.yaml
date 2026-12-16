@@ -1,0 +1,3 @@
+name: go
+build_cmd: "python -c \"assert 'module github.com/example/edge-proxy' in open('go.mod').read()\""
+test_cmd: "python -c \"assert 'v0.17.0' in open('go.mod').read()\""

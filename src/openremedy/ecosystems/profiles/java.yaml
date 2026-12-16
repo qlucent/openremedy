@@ -1,0 +1,20 @@
+name: java
+detectors:
+  - file: pom.xml
+    tool: maven
+    image: maven:3.9-eclipse-temurin-21
+    build_cmd: "mvn -B -DskipTests compile"
+    test_cmd: "mvn -B test"
+  - file: build.gradle
+    tool: gradle
+    image: gradle:8.10-jdk21
+    build_cmd: "gradle compileJava --no-daemon"
+    test_cmd: "gradle test --no-daemon"
+  - file: build.gradle.kts
+    tool: gradle
+    image: gradle:8.10-jdk21
+    build_cmd: "gradle compileJava --no-daemon"
+    test_cmd: "gradle test --no-daemon"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."
+  code: "codeql database analyze --format=sarif-latest"
