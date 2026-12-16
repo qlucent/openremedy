@@ -9,6 +9,7 @@ from pathlib import Path
 from openremedy.core.models import FileEdit, FixUnit, PatchProposal
 from openremedy.plugins.base import LLMPlugin
 from openremedy.plugins.fixers.deterministic import make_unified_diff
+from openremedy.telemetry.memory import FixMemoryStore
 
 SYSTEM_PROMPT = """You are OpenRemedy's security remediation engineer.
 Your job is to fix the reported security vulnerability cleanly with minimal, idiomatic code changes.
@@ -36,9 +37,15 @@ class LLMAgentFixer:
 
     name = "llm_agent"
 
-    def __init__(self, llm: LLMPlugin, model: str | None = None) -> None:
+    def __init__(
+        self,
+        llm: LLMPlugin,
+        model: str | None = None,
+        fix_memory: FixMemoryStore | None = None,
+    ) -> None:
         self.llm = llm
         self.model = model
+        self.fix_memory = fix_memory
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
         # LLM agent edits source/manifest/Dockerfile files; skip binary-only image units without files
@@ -51,7 +58,11 @@ class LLMAgentFixer:
         feedback: str | None = None,
     ) -> PatchProposal | None:
         file_contexts = _load_target_files(workspace_dir, fix_unit.target_files)
-        user_prompt = _build_user_prompt(fix_unit, file_contexts, feedback)
+        memory_block = ""
+        if self.fix_memory is not None:
+            refs = self.fix_memory.search_for_unit(fix_unit, top_k=3)
+            memory_block = FixMemoryStore.format_for_prompt(refs)
+        user_prompt = _build_user_prompt(fix_unit, file_contexts, feedback, memory_block=memory_block)
 
         raw_response = self.llm.chat(
             messages=[
@@ -122,6 +133,7 @@ def _build_user_prompt(
     fix_unit: FixUnit,
     file_contexts: dict[str, str],
     feedback: str | None,
+    memory_block: str = "",
 ) -> str:
     finding_lines: list[str] = []
     for f in fix_unit.findings:
@@ -142,7 +154,8 @@ def _build_user_prompt(
     prompt = (
         f"Fix Unit: {fix_unit.id} ({fix_unit.domain.value})\n"
         f"Summary: {fix_unit.summary}\n\n"
-        f"Findings:\n" + "\n".join(finding_lines) + "\n\n"
+        f"Findings:\n" + "\n".join(finding_lines) + "\n"
+        f"{memory_block}\n"
         f"Current File Contents:\n{files_block}\n"
     )
     if feedback:

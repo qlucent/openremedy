@@ -11,7 +11,7 @@ OpenRemedy bridges the gap between *finding* vulnerabilities (Trivy, CodeQL, Wiz
 
 ## Key Features (`v0.1`)
 
-- **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF) and **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs) normalized into canonical `Finding` schemas.
+- **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, and **Anchore Grype JSON** normalized into canonical `Finding` schemas.
 - **Smart Deduplication & Fix-Unit Grouping:** Collapses duplicate scanner alerts and groups N CVEs into **1 clean PR per FixUnit** prioritized by severity, KEV, EPSS, and runtime exposure.
 - **Deterministic-First Routing:**
   - `deterministic_bump`: Zero-LLM manifest version upgrades (`requirements.txt`, `package.json`, `pom.xml`, `go.mod`).
@@ -19,10 +19,11 @@ OpenRemedy bridges the gap between *finding* vulnerabilities (Trivy, CodeQL, Wiz
   - `renovate`: Self-hosted Renovate adapter for enterprise SCA & Dockerfile base-image updates.
   - `copacetic`: Project Copacetic (`copa`) adapter for Trivy-driven container OS layer patching.
   - `llm_agent`: OpenAI-compatible coding agent (works with on-prem **vLLM**, **SGLang**, **Ollama**, or cloud APIs) for SAST & breaking upgrades.
-- **Reproducible Benchmark Evaluator (`openremedy eval`):** Benchmark deterministic fixers or compare local/remote LLMs across multi-language vulnerable fixtures (Java, Python, Node.js, Go, Docker).
+- **Fix-Memory RAG (`openremedy memory`):** Automatically stores verified patches and injects matching past fixes (by rule ID, CWE, ecosystem, and code pattern) into future LLM prompts with zero GPU fine-tuning required.
+- **Reproducible Benchmark Evaluator (`openremedy eval`):** 9 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, and **Docker** (SCA + SAST + Container).
 - **Multi-Language Ecosystem Profiles:** Out-of-the-box auto-detection for **Java**, **Python**, **Node.js**, **Go**, and **Docker**, plus repo-level `.remediate.yaml` overrides.
 - **Anti-Cheat Diff Policy Guard:** Deterministically blocks scanner suppressions (`# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`), deleted test assertions, and oversized diffs before any PR is opened.
-- **GitHub & GitHub Enterprise Server (GHE) Native:** Opens rich PRs with CVE tables, verification evidence, and rollback notes—never auto-merges.
+- **GitHub, GitHub Enterprise (GHE) & GitLab Native:** Opens rich PRs / Merge Requests with CVE tables, verification evidence, and rollback notes—never auto-merges.
 - **Fine-Tuning Ready Trajectory Logger:** Records every run's steps, diffs, CI/scanner outcomes, and PR feedback in JSONL with built-in **SFT** and **DPO** dataset exporters.
 
 ---
@@ -61,7 +62,11 @@ openremedy remediate \
 # 5. Run the multi-language benchmark scorecard (deterministic or against any local/API LLM)
 openremedy eval --benchmarks-dir ./benchmarks --sandbox local
 
-# 6. Export logged trajectories into SFT or DPO fine-tuning datasets
+# 6. Search or sync Fix-Memory RAG store from verified trajectories
+openremedy memory sync --trajectories trajectories/runs.jsonl --memory-file memory/fix_memory.jsonl
+openremedy memory search --cwe CWE-089 --ecosystem python --memory-file memory/fix_memory.jsonl
+
+# 7. Export logged trajectories into SFT or DPO fine-tuning datasets
 openremedy export-dataset --input trajectories/runs.jsonl --format dpo --output trajectories/dpo.jsonl
 ```
 

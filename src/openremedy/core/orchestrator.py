@@ -19,6 +19,7 @@ from openremedy.core.models import (
 )
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin, SCMPlugin
+from openremedy.telemetry.memory import FixMemoryStore
 from openremedy.telemetry.trajectory import TrajectoryStore
 
 
@@ -41,12 +42,14 @@ class RemediationOrchestrator:
         sandbox: SandboxPlugin,
         scm: SCMPlugin,
         trajectory_store: TrajectoryStore | None = None,
+        fix_memory: FixMemoryStore | None = None,
         config: OrchestratorConfig | None = None,
     ) -> None:
         self.fixers = fixers
         self.sandbox = sandbox
         self.scm = scm
         self.trajectory_store = trajectory_store
+        self.fix_memory = fix_memory
         self.config = config or OrchestratorConfig()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
@@ -196,6 +199,12 @@ class RemediationOrchestrator:
                             pr_url=pr_url,
                         )
                     )
+                    if self.fix_memory is not None:
+                        self.fix_memory.record_verified_patch(
+                            fix_unit=unit,
+                            patch=patch,
+                            ecosystem=str(ecosystem_profile.get("name", "unknown")),
+                        )
                     return RemediationOutcome(
                         fix_unit=unit,
                         status="dry_run_verified" if self.config.dry_run else "pr_opened",

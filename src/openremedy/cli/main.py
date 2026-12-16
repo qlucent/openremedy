@@ -29,6 +29,7 @@ from openremedy.plugins.scanners.trivy import TrivyScanner
 from openremedy.plugins.scm.github import GitHubSCM
 from openremedy.plugins.scm.gitlab import GitLabSCM
 from openremedy.plugins.scm.local_git import LocalGitSCM
+from openremedy.telemetry.memory import FixMemoryStore
 from openremedy.telemetry.trajectory import TrajectoryStore
 
 app = typer.Typer(
@@ -36,6 +37,12 @@ app = typer.Typer(
     help="Open-source, verification-gated E2E vulnerability remediation CLI.",
     no_args_is_help=True,
 )
+memory_app = typer.Typer(
+    name="memory",
+    help="Manage Fix-Memory RAG store of verified remediation examples.",
+    no_args_is_help=True,
+)
+app.add_typer(memory_app, name="memory")
 console = Console()
 
 
@@ -130,6 +137,7 @@ def remediate(
     max_prs: int = typer.Option(3, "--max-prs", help="Maximum PRs per run"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
+    memory_file: Path | None = typer.Option(None, "--memory-file", help="Fix-Memory JSONL store for RAG"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
     findings = _ingest_reports(
@@ -143,6 +151,7 @@ def remediate(
         console.print("[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, or --grype reports.[/yellow]")
         raise typer.Exit(code=0)
 
+    fix_memory = FixMemoryStore(memory_file) if memory_file else None
     fixers = {
         "deterministic_bump": DeterministicBumpFixer(),
         "dockerfile_fix": DockerfileFixer(),
@@ -151,7 +160,7 @@ def remediate(
     }
     if enable_llm:
         llm = OpenAICompatLLM(base_url=llm_base_url, default_model=llm_model)
-        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
+        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model, fix_memory=fix_memory)
 
     verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
     if not dry_run and github_repo:
@@ -166,6 +175,7 @@ def remediate(
         sandbox=verifier,
         scm=scm,
         trajectory_store=TrajectoryStore(trajectory_file),
+        fix_memory=fix_memory,
         config=OrchestratorConfig(
             min_severity=min_severity,
             max_prs_per_run=max_prs,
@@ -263,6 +273,58 @@ def eval_benchmarks(
         json_out.parent.mkdir(parents=True, exist_ok=True)
         json_out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"[green]Wrote JSON eval report to {json_out}[/green]")
+
+
+@memory_app.command("list")
+def memory_list(
+    memory_file: Path = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
+) -> None:
+    """List verified security fixes stored in Fix-Memory."""
+    entries = FixMemoryStore(memory_file).load_all()
+    table = Table(title=f"OpenRemedy Fix-Memory ({len(entries)} entries)")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Domain", no_wrap=True)
+    table.add_column("Ecosystem", no_wrap=True)
+    table.add_column("Rules / CWEs")
+    table.add_column("Summary")
+
+    for e in entries:
+        tags = ", ".join([*e.rule_ids, *e.cwe_ids]) or "-"
+        table.add_row(e.id, e.domain.value, e.ecosystem, tags, e.summary)
+    console.print(table)
+
+
+@memory_app.command("sync")
+def memory_sync(
+    trajectories: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectories"),
+    memory_file: Path = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
+) -> None:
+    """Sync verified passing trajectories into Fix-Memory."""
+    added = FixMemoryStore(memory_file).sync_from_trajectories(TrajectoryStore(trajectories))
+    console.print(f"[green]Synced {added} new verified fix(es) into {memory_file}[/green]")
+
+
+@memory_app.command("search")
+def memory_search(
+    query: str = typer.Option("", "--query", help="Free-text query"),
+    rule: list[str] = typer.Option([], "--rule", help="Scanner rule ID(s)"),
+    cwe: list[str] = typer.Option([], "--cwe", help="CWE ID(s)"),
+    ecosystem: str | None = typer.Option(None, "--ecosystem"),
+    top_k: int = typer.Option(3, "--top-k"),
+    memory_file: Path = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
+) -> None:
+    """Search Fix-Memory for relevant verified past remediation examples."""
+    matches = FixMemoryStore(memory_file).search(
+        ecosystem=ecosystem,
+        rule_ids=set(rule),
+        cwe_ids=set(cwe),
+        query_text=query,
+        top_k=top_k,
+    )
+    if not matches:
+        console.print("[yellow]No matching reference fixes found in Fix-Memory.[/yellow]")
+        return
+    console.print(FixMemoryStore.format_for_prompt(matches))
 
 
 if __name__ == "__main__":
