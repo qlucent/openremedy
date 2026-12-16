@@ -1,0 +1,3 @@
+name: java
+build_cmd: "python -c \"src=open('UserRepository.java').read(); assert 'class UserRepository' in src\""
+test_cmd: "python -c \"src=open('UserRepository.java').read(); assert 'PreparedStatement' in src and 'prepareStatement' in src and '?' in src and '+ username' not in src\""

@@ -1,0 +1,3 @@
+name: go
+build_cmd: "python -c \"src=open('handler.go').read(); assert 'func DownloadReport' in src\""
+test_cmd: "python -c \"src=open('handler.go').read(); assert ('HasPrefix' in src or 'filepath.Rel' in src) and ('Clean' in src or 'Abs' in src)\""

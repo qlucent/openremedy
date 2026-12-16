@@ -1,0 +1,3 @@
+name: node
+build_cmd: "python -c \"src=open('server.js').read(); assert 'app.get' in src\""
+test_cmd: "python -c \"src=open('server.js').read(); assert '+ name +' not in src and ('escape' in src.lower() or 'res.json' in src)\""

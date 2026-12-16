@@ -41,7 +41,8 @@ class LLMAgentFixer:
         self.model = model
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
-        return True
+        # LLM agent edits source/manifest/Dockerfile files; skip binary-only image units without files
+        return bool(fix_unit.target_files)
 
     def propose_fix(
         self,

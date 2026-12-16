@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "CodeQL",
+          "rules": [
+            {
+              "id": "go/path-injection",
+              "name": "Uncontrolled data used in path expression",
+              "shortDescription": { "text": "Path traversal via user-controlled filename" },
+              "fullDescription": {
+                "text": "Constructing a file path from user input without verifying containment within baseDir allows reading arbitrary files. Clean the path and enforce a baseDir prefix check."
+              },
+              "properties": {
+                "security-severity": "8.2",
+                "tags": ["security", "external/cwe/cwe-022"]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "go/path-injection",
+          "level": "error",
+          "message": { "text": "This path depends on a user-provided value 'filename'." },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "handler.go" },
+                "region": { "startLine": 14, "endLine": 15 }
+              }
+            }
+          ],
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "message": { "text": "r.URL.Query().Get(\"file\")" },
+                        "physicalLocation": {
+                          "artifactLocation": { "uri": "handler.go" },
+                          "region": { "startLine": 12 }
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "message": { "text": "os.ReadFile(target)" },
+                        "physicalLocation": {
+                          "artifactLocation": { "uri": "handler.go" },
+                          "region": { "startLine": 15 }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
