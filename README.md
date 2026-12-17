@@ -286,6 +286,36 @@ openremedy eval-patcheval --manifest patcheval.jsonl --workspaces-dir ./workspac
 ```
 
 <details open>
+<summary><strong>Real-Scanner Live OSS Scorecard (Zero-GPU Deterministic, GitHub Actions)</strong></summary>
+
+Measured live with real **Trivy** (`v0.77.0`) and **Checkov** pre/post scans against upstream vulnerable repositories via `openremedy benchmark-live` ([workflow](.github/workflows/benchmark-live.yml)):
+
+| Upstream Target | Domain | Live Scanner | Pre-Scan | Post-Scan | Eliminated | Reduction | Verified Patches | Time |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `OWASP/NodeGoat` | Node.js SCA | Trivy | 98 | 5 | **93** | **94.9%** | 30 | 4.87s |
+| `adeyosemanputra/pygoat` | Python SCA | Trivy | 545 | 56 | **489** | **89.7%** | 63 | 13.03s |
+| `madhuakula/kubernetes-goat` | Kubernetes IaC | Checkov | 303 | 104 | **199** | **65.7%** | 14 | 11.32s |
+| `bridgecrewio/terragoat` | Terraform IaC | Checkov | 221 | 134 | **87** | **39.4%** | 9 | 12.28s |
+| **Total (4 Real OSS Repos)** | **SCA + IaC** | **Trivy + Checkov** | **1,167** | **299** | **868** | **74.4%** | **116** | **41.50s** |
+
+</details>
+
+<details>
+<summary><strong>PoC-Verified CVE Scorecard (<code>eval-patcheval</code>, Local Ollama CPU)</strong></summary>
+
+Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit must reproduce pre-patch and be blocked post-patch without breaking normal inputs):
+
+| CVE Task | CWE | Policy Guard | Ollama `qwen3.5:4b` (PoC) | Ollama `gemma4:e2b` (PoC) |
+| :--- | :--- | :---: | :---: | :---: |
+| SQL Injection (`db.py`) | `CWE-89` | PASS | **PASS** (79.3s) | **PASS** (46.5s) |
+| Unsafe YAML (`loader.py`) | `CWE-502` | PASS | **PASS** (47.0s) | **PASS** (27.5s) |
+| Path Traversal (`files.py`) | `CWE-22` | PASS | FAIL *(missed `.resolve()` on base)* | **PASS** (39.8s) |
+| Command Injection (`runner.py`) | `CWE-78` | PASS | FAIL *(invalid `args=` kwarg)* | FAIL *(shell built-in on Windows)* |
+| **PoC-Verified Pass Rate** | — | **100% (4/4)** | **50.0% (2/4)** | **75.0% (3/4)** |
+
+</details>
+
+<details>
 <summary><strong>Reproducible Local Ollama Scorecard (11 Built-in Fixtures)</strong></summary>
 
 | Benchmark | Domain | Strategy | `deterministic-only` | Ollama `qwen3.5:4b` | Ollama `gemma4:e2b` |
