@@ -194,6 +194,17 @@ semver:
   patch: open_pr
   minor: open_pr
   major: draft_pr
+
+ownership:
+  backstage_catalogs: ["catalog-info.yaml"]
+  asset_map: "asset-map.yaml"
+
+notifications:
+  slack_webhook_env: "SLACK_WEBHOOK_URL"
+  slack_channel: "#security-remediation"
+  jira_url: "https://jira.example.com"
+  jira_project: "SEC"
+  jira_token_env: "JIRA_API_TOKEN"
 ```
 
 ---
@@ -346,17 +357,17 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 | :--- | :--- |
 | `openremedy detect --repo <path>` | Auto-detect language ecosystem and build/test/lockfile profile |
 | `openremedy plan --trivy ... [--vex ...] [--analyze-reachability]` | Preview deduplicated, reachability-weighted, VEX-filtered `FixUnit` plan |
-| `openremedy remediate --repo <path> ... [--verify-poc]` | Run ingest → reachability → group → fix → verify → attest → PR/dry-run loop |
+| `openremedy remediate --repo <path> ... [--verify-poc] [--jira-url ...] [--slack-webhook ...]` | Run ingest → reachability → ownership → fix → verify/PoC → attest → PR + Jira/Slack notifications |
 | `openremedy serve --host 0.0.0.0 --port 8080` | Start FastAPI control plane (`/healthz`, `/metrics`, `/api/v1/jobs`, webhooks) |
-| `openremedy worker --db openremedy.db [--once]` | Run background worker claiming and executing queued remediation jobs |
-| `openremedy watch-prs --trajectory-file runs.jsonl` | Inspect remote GitHub/GHE & GitLab CI check statuses on opened PRs/MRs |
-| `openremedy sync-feedback` | Sync PR/MR merge outcomes & human edits into telemetry & Fix-Memory |
+| `openremedy worker --db openremedy.db [--once]` | Run background worker claiming queued jobs with ownership & Jira/Slack dispatch |
+| `openremedy watch-prs --trajectory-file runs.jsonl [--auto-rebase] [--self-heal]` | Inspect remote GitHub/GHE & GitLab CI checks, safely rebase stale branches, and export self-heal feedback |
+| `openremedy sync-feedback [--vex-out rejected.openvex.json]` | Sync PR/MR merge outcomes & edits into telemetry, Fix-Memory, and OpenVEX v0.2.0 |
 | `openremedy memory {list\|sync\|search}` | Manage Fix-Memory RAG reference diffs |
 | `openremedy export-dataset --format {sft\|dpo\|rlvr}` | Export redacted JSONL datasets for LoRA SFT, DPO, or GRPO/RLVR |
 | `openremedy eval --benchmarks-dir ./benchmarks` | Run 11-fixture multi-language scorecard |
 | `openremedy eval-compare <base.json> <cand.json>` | Compare two eval scorecards side by side (pass rate & latency delta) |
 | `openremedy benchmark-live --targets benchmarks/live-targets.yaml` | Run real Trivy/Checkov/Semgrep live pre/post-scan benchmarks on OSS repos |
-| `openremedy eval-patcheval --manifest <file.jsonl>` | Evaluate LLM agent against PatchEval-Verified CVE manifests & export JSONL |
+| `openremedy eval-patcheval --manifest <file.jsonl> [--max-retries 2]` | Evaluate LLM agent against PatchEval-Verified CVEs with PoC retry feedback & JSONL export |
 
 ---
 
