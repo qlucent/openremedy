@@ -15,6 +15,7 @@ from openremedy.core.grouper import group_findings
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
 from openremedy.core.policy import PatchPolicyGuard
+from openremedy.core.reachability import StaticReachabilityAnalyzer
 from openremedy.core.vex import VexStatement, apply_vex_filter, load_vex_statements
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.fixers.copacetic import CopaceticFixer
@@ -106,18 +107,31 @@ def detect(
 
 @app.command()
 def plan(
+    repo: Path = typer.Option(Path("."), "--repo", help="Local path to repository (for reachability analysis)"),
     sarif: list[Path] = typer.Option([], "--sarif", help="SARIF 2.1.0 report(s) (CodeQL, Semgrep, etc.)"),
     trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
     semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
+    analyze_reachability: bool = typer.Option(
+        False,
+        "--analyze-reachability",
+        help="Run static import & govulncheck reachability analysis against --repo",
+    ),
+    govulncheck: Path | None = typer.Option(None, "--govulncheck", help="Optional `govulncheck -json` report"),
     skip_unreachable: bool = typer.Option(False, "--skip-unreachable", help="Skip proven-unreachable findings"),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
     findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
+    if analyze_reachability or govulncheck is not None:
+        findings = StaticReachabilityAnalyzer().analyze(
+            findings,
+            workspace_dir=repo,
+            govulncheck_report=govulncheck,
+        ).findings
     vex_res = apply_vex_filter(findings, _load_vex_files(vex))
     units = group_findings(
         vex_res.active_findings,
@@ -155,6 +169,12 @@ def remediate(
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
+    analyze_reachability: bool = typer.Option(
+        False,
+        "--analyze-reachability",
+        help="Run static import & govulncheck reachability analysis against --repo",
+    ),
+    govulncheck: Path | None = typer.Option(None, "--govulncheck", help="Optional `govulncheck -json` report"),
     skip_unreachable: bool = typer.Option(False, "--skip-unreachable", help="Skip proven-unreachable findings"),
     sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
@@ -192,6 +212,13 @@ def remediate(
             "[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, --grype, or --checkov reports.[/yellow]"
         )
         raise typer.Exit(code=0)
+
+    if analyze_reachability or govulncheck is not None:
+        findings = StaticReachabilityAnalyzer().analyze(
+            findings,
+            workspace_dir=repo,
+            govulncheck_report=govulncheck,
+        ).findings
 
     fix_memory = FixMemoryStore(memory_file) if memory_file else None
     fixers = {
