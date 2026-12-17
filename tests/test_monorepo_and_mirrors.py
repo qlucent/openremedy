@@ -164,3 +164,42 @@ def test_docker_and_k8s_sandboxes_inject_private_mirrors_and_ca(tmp_path: Path) 
     assert env_map["SSL_CERT_FILE"] == "/etc/ssl/openremedy-ca/ca.crt"
     assert container["volumeMounts"][0]["readOnly"] is True
     assert manifest["spec"]["template"]["spec"]["volumes"][0]["configMap"]["name"] == "internal-ca-bundle"
+
+
+def test_deterministic_bumper_selects_highest_fixed_version_across_multiple_cves(tmp_path: Path) -> None:
+    (tmp_path / "requirements.txt").write_text("Django==3.2.15\n", encoding="utf-8")
+    unit = FixUnit(
+        id="FU-DJANGO",
+        repo_url="example/pygoat",
+        domain=Domain.PACKAGE,
+        findings=[
+            Finding(
+                scanner="trivy",
+                domain=Domain.PACKAGE,
+                severity=Severity.CRITICAL,
+                cve_id="CVE-2024-9991",
+                title="newer cve",
+                package_name="Django",
+                installed_version="3.2.15",
+                fixed_version="4.2.17",
+                ecosystem="pip",
+                manifest_path="requirements.txt",
+            ),
+            Finding(
+                scanner="trivy",
+                domain=Domain.PACKAGE,
+                severity=Severity.HIGH,
+                cve_id="CVE-2023-1111",
+                title="older cve listed second",
+                package_name="Django",
+                installed_version="3.2.15",
+                fixed_version="3.2.25",
+                ecosystem="pip",
+                manifest_path="requirements.txt",
+            ),
+        ],
+        recommended_strategy=FixStrategy.DETERMINISTIC_BUMP,
+    )
+    prop = DeterministicBumpFixer().propose_fix(unit, tmp_path)
+    assert prop is not None
+    assert "Django==4.2.17" in prop.edits[0].new_content

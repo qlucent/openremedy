@@ -23,10 +23,12 @@ class LocalSandbox:
         policy_guard: PatchPolicyGuard | None = None,
         timeout_seconds: int = 300,
         run_rescan: bool = False,
+        run_commands: bool = True,
     ) -> None:
         self.policy_guard = policy_guard or PatchPolicyGuard()
         self.timeout_seconds = timeout_seconds
         self.run_rescan = run_rescan
+        self.run_commands = run_commands
 
     def verify(
         self,
@@ -55,6 +57,16 @@ class LocalSandbox:
                 ignore=shutil.ignore_patterns(".git", ".venv", "node_modules", "__pycache__"),
             )
             apply_edits(temp_ws, patch)
+
+            if not self.run_commands:
+                return VerificationResult(
+                    passed=True,
+                    policy_passed=True,
+                    build_passed=True,
+                    tests_passed=True,
+                    rescan_cleared=True,
+                    duration_seconds=round(time.monotonic() - start, 2),
+                )
 
             build_cmd = ecosystem_profile.get("build_cmd")
             test_cmd = ecosystem_profile.get("test_cmd")

@@ -48,7 +48,10 @@ class DeterministicBumpFixer:
             manifest = f.manifest_path or _guess_manifest(workspace_dir, f.ecosystem)
             if not manifest:
                 continue
-            upgrades[(manifest, f.package_name)] = (f.installed_version, f.fixed_version)
+            key = (manifest, f.package_name)
+            prev = upgrades.get(key)
+            if prev is None or _version_key(f.fixed_version) > _version_key(prev[1]):
+                upgrades[key] = (f.installed_version, f.fixed_version)
 
         # Group edits by manifest file so multiple bumps in one file combine cleanly
         by_file: dict[str, list[tuple[str, str | None, str]]] = {}
@@ -145,6 +148,11 @@ class DeterministicBumpFixer:
             rationale="Applied deterministic manifest version upgrade to minimum fixed version.",
             confidence=0.95,
         )
+
+
+def _version_key(ver: str) -> tuple[int, ...]:
+    nums = [int(part) for part in re.findall(r"\d+", ver)]
+    return tuple(nums) if nums else (0,)
 
 
 def _guess_manifest(workspace_dir: Path, ecosystem: str | None) -> str | None:

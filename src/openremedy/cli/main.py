@@ -533,6 +533,11 @@ def benchmark_live(
     targets_file: Path = typer.Option(Path("benchmarks/live-targets.yaml"), "--targets", help="Live targets YAML"),
     target: list[str] = typer.Option([], "--target", help="Filter to specific target name(s)"),
     sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
+    skip_build_commands: bool = typer.Option(
+        False,
+        "--skip-build-commands",
+        help="Skip repo build/test commands and verify via PatchPolicyGuard + real post-scan delta",
+    ),
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable LLM fixer for live benchmark"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url"),
     llm_model: str | None = typer.Option(None, "--llm-model"),
@@ -563,9 +568,16 @@ def benchmark_live(
         fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
 
     targets = load_live_targets(targets_file, selected=target or None)
+    from openremedy.core.policy import PolicyConfig
+
+    live_policy = PatchPolicyGuard(PolicyConfig(max_diff_lines=600))
     runner = LiveBenchmarkRunner(
         fixers=fixers,
-        sandbox=DockerSandbox() if sandbox == "docker" else LocalSandbox(),
+        sandbox=(
+            DockerSandbox(policy_guard=live_policy)
+            if sandbox == "docker"
+            else LocalSandbox(policy_guard=live_policy, run_commands=not skip_build_commands)
+        ),
         min_severity=min_severity,
         model_name=llm_model if enable_llm and llm_model else "deterministic-only",
     )

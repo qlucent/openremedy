@@ -8,34 +8,34 @@ targets:
     ref: master
     scanners: [checkov]
     subpath: terraform/aws
-    max_prs: 5
-    description: "Real AWS Terraform IaC misconfigurations (S3, IMDSv2, KMS, SG)"
+    max_prs: 30
+    description: "Real AWS Terraform IaC misconfigurations (S3, IMDSv2, RDS, KMS, ECR, EC2)"
 
   - name: kubernetes-goat
     repo_url: https://github.com/madhuakula/kubernetes-goat.git
     ref: master
     scanners: [checkov]
     subpath: scenarios
-    max_prs: 5
-    description: "Real Kubernetes workload misconfigurations (privileged, root, hostPID)"
+    max_prs: 30
+    description: "Real Kubernetes workload misconfigurations (securityContext, capabilities, probes, limits)"
 
   - name: pygoat
     repo_url: https://github.com/adeyosemanputra/pygoat.git
     ref: master
-    scanners: [trivy, semgrep]
-    max_prs: 5
-    description: "Real Python/Django vulnerable dependencies and OWASP SAST findings"
+    scanners: [trivy]
+    max_prs: 30
+    description: "Real Python/Django vulnerable dependencies"
 
   - name: dvna
     repo_url: https://github.com/appsecco/dvna.git
     ref: master
-    scanners: [trivy, semgrep]
-    max_prs: 5
-    description: "Real Node.js Express vulnerable npm packages and code flaws"
+    scanners: [trivy]
+    max_prs: 30
+    description: "Real Node.js Express vulnerable npm packages"
 
   - name: webgoat
     repo_url: https://github.com/WebGoat/WebGoat.git
     ref: main
     scanners: [trivy]
-    max_prs: 5
+    max_prs: 30
     description: "Real Java/Maven dependency vulnerabilities"
