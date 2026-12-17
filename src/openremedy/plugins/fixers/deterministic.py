@@ -6,6 +6,7 @@ import difflib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from openremedy.core.models import Domain, FileEdit, FixUnit, PatchProposal
 
@@ -87,6 +88,25 @@ class DeterministicBumpFixer:
                     file_updated[rel_posix] = _bump_requirements_txt(current, pkg, new_ver)
                 elif lower_name == "pyproject.toml":
                     file_updated[rel_posix] = _bump_pyproject_toml(current, pkg, new_ver)
+                elif lower_name in {"package-lock.json", "yarn.lock", "pnpm-lock.yaml"}:
+                    # Update sibling package.json (direct dep or override) AND sync package-lock.json entries
+                    pkg_json_rel = (Path(rel_posix).parent / "package.json").as_posix().lstrip("./")
+                    pkg_json_content = _get_content(pkg_json_rel)
+                    if pkg_json_content is not None:
+                        updated_child, applied_direct = _bump_package_json_direct(pkg_json_content, pkg, new_ver)
+                        if applied_direct:
+                            file_updated[pkg_json_rel] = updated_child
+                        else:
+                            root_rel = _find_node_workspace_root(workspace_dir, pkg_json_rel)
+                            target_rel = root_rel or pkg_json_rel
+                            target_content = _get_content(target_rel)
+                            if target_content is not None:
+                                use_pnpm = (workspace_dir / "pnpm-workspace.yaml").exists()
+                                file_updated[target_rel] = _add_package_json_override(
+                                    target_content, pkg, new_ver, use_pnpm=use_pnpm
+                                )
+                    if lower_name == "package-lock.json":
+                        file_updated[rel_posix] = _bump_package_lock_json(current, pkg, new_ver)
                 elif lower_name == "package.json":
                     updated_child, applied_direct = _bump_package_json_direct(current, pkg, new_ver)
                     if applied_direct:
@@ -205,6 +225,51 @@ def _bump_pyproject_toml(content: str, package: str, fixed_version: str) -> str:
     if p_count > 0:
         return updated
     return content
+
+
+def _bump_package_lock_json(content: str, package: str, fixed_version: str) -> str:
+    """Update resolved version entries for `package` inside npm lockfile v1/v2/v3."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+
+    changed = False
+
+    # npm lockfile v2/v3: `packages` map keyed by "node_modules/<pkg>" or nested ".../node_modules/<pkg>"
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        suffix = f"node_modules/{package}"
+        for key, entry in packages.items():
+            if not isinstance(entry, dict):
+                continue
+            if (
+                (key == suffix or key.endswith(f"/{suffix}"))
+                and entry.get("version")
+                and _version_key(fixed_version) > _version_key(str(entry["version"]))
+            ):
+                entry["version"] = fixed_version
+                changed = True
+
+    # npm lockfile v1/v2: nested `dependencies` tree
+    def _walk_deps(deps_map: Any) -> None:
+        nonlocal changed
+        if not isinstance(deps_map, dict):
+            return
+        for name, entry in deps_map.items():
+            if not isinstance(entry, dict):
+                continue
+            if name == package and entry.get("version") and _version_key(fixed_version) > _version_key(str(entry["version"])):
+                entry["version"] = fixed_version
+                changed = True
+            if "dependencies" in entry:
+                _walk_deps(entry["dependencies"])
+
+    _walk_deps(data.get("dependencies"))
+
+    if not changed:
+        return content
+    return json.dumps(data, indent=2) + "\n"
 
 
 def _bump_package_json_direct(content: str, package: str, fixed_version: str) -> tuple[str, bool]:

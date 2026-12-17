@@ -203,3 +203,52 @@ def test_deterministic_bumper_selects_highest_fixed_version_across_multiple_cves
     prop = DeterministicBumpFixer().propose_fix(unit, tmp_path)
     assert prop is not None
     assert "Django==4.2.17" in prop.edits[0].new_content
+
+
+def test_npm_package_lock_json_updates_sibling_package_json_and_lockfile(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "demo", "dependencies": {"lodash": "^4.17.15"}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "name": "demo",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "demo", "dependencies": {"lodash": "^4.17.15"}},
+                    "node_modules/lodash": {"version": "4.17.15"},
+                },
+                "dependencies": {"lodash": {"version": "4.17.15"}},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    unit = FixUnit(
+        id="FU-NPMLOCK",
+        repo_url="example/nodegoat",
+        domain=Domain.PACKAGE,
+        findings=[
+            Finding(
+                scanner="trivy",
+                domain=Domain.PACKAGE,
+                severity=Severity.HIGH,
+                cve_id="CVE-2021-23337",
+                title="lodash command injection",
+                package_name="lodash",
+                installed_version="4.17.15",
+                fixed_version="4.17.21",
+                ecosystem="npm",
+                manifest_path="package-lock.json",
+            )
+        ],
+        recommended_strategy=FixStrategy.DETERMINISTIC_BUMP,
+    )
+    prop = DeterministicBumpFixer().propose_fix(unit, tmp_path)
+    assert prop is not None
+    by_path = {e.file_path: json.loads(e.new_content) for e in prop.edits}
+    assert by_path["package.json"]["dependencies"]["lodash"] == "^4.17.21"
+    assert by_path["package-lock.json"]["packages"]["node_modules/lodash"]["version"] == "4.17.21"
+    assert by_path["package-lock.json"]["dependencies"]["lodash"]["version"] == "4.17.21"
