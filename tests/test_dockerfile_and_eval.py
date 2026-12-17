@@ -10,6 +10,7 @@ from openremedy.core.evaluator import run_benchmark_suite
 from openremedy.core.models import Domain, Finding, FixStrategy, FixUnit, Severity
 from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
 from openremedy.plugins.fixers.dockerfile import DockerfileFixer
+from openremedy.plugins.fixers.iac import IaCHardeningFixer
 from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
 from openremedy.plugins.sandboxes.local import LocalSandbox
 
@@ -83,9 +84,9 @@ def test_cli_eval_runs_all_benchmarks_and_writes_json(tmp_path: Path) -> None:
     assert json_out.exists()
 
     report = json.loads(json_out.read_text(encoding="utf-8"))
-    assert report["total_benchmarks"] == 9
-    # Deterministic fixers verify Java (2), Node (2), Go (1), Python pkg (2), and Docker DS002 (1) = 8 units!
-    assert report["total_verified"] == 8
+    assert report["total_benchmarks"] == 11
+    # Deterministic fixers verify Java (2), Node (2), Go (1), Python pkg (2), Docker DS002 (1), Terraform (1), K8s (1) = 10 units!
+    assert report["total_verified"] == 10
     assert report["total_failed"] == 0
     assert report["overall_pass_rate"] == 100.0
 
@@ -196,13 +197,14 @@ def test_eval_suite_with_llm_verifies_all_four_languages() -> None:
         fixers={
             "deterministic_bump": DeterministicBumpFixer(),
             "dockerfile_fix": DockerfileFixer(),
+            "iac_fix": IaCHardeningFixer(),
             "llm_agent": LLMAgentFixer(llm=_MockMultiLangSASTLLM()),
         },
         sandbox=LocalSandbox(),
         model_name="mock-coder",
     )
-    assert report.total_benchmarks == 9
-    # 8 deterministic + 4 SAST (Python, Java, Node, Go) = 12 verified, 0 failed!
-    assert report.total_verified == 12
+    assert report.total_benchmarks == 11
+    # 10 deterministic (SCA + Docker + Terraform + K8s) + 4 SAST (Python, Java, Node, Go) = 14 verified, 0 failed!
+    assert report.total_verified == 14
     assert report.total_failed == 0
     assert report.overall_pass_rate == 100.0

@@ -1,0 +1,32 @@
+{
+  "check_type": "terraform",
+  "results": {
+    "failed_checks": [
+      {
+        "check_id": "CKV_AWS_20",
+        "check_name": "S3 Bucket has an ACL defined which allows public READ access",
+        "resource": "aws_s3_bucket.artifacts",
+        "file_path": "/main.tf",
+        "file_line_range": [1, 4],
+        "severity": "HIGH",
+        "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-1-acl-read-permissions-everyone"
+      },
+      {
+        "check_id": "CKV_AWS_53",
+        "check_name": "Ensure S3 bucket has block public ACLS enabled",
+        "resource": "aws_s3_bucket_public_access_block.artifacts",
+        "file_path": "/main.tf",
+        "file_line_range": [6, 12],
+        "severity": "HIGH"
+      },
+      {
+        "check_id": "CKV_AWS_3",
+        "check_name": "Ensure all data stored in the EBS is securely encrypted",
+        "resource": "aws_ebs_volume.data",
+        "file_path": "/main.tf",
+        "file_line_range": [14, 18],
+        "severity": "MEDIUM"
+      }
+    ]
+  }
+}

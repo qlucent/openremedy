@@ -1,0 +1,9 @@
+name: terraform
+detectors:
+  - file: main.tf
+    tool: terraform
+    image: hashicorp/terraform:1.9
+    build_cmd: "terraform fmt -check"
+    test_cmd: "terraform validate"
+rescan_commands:
+  iac: "checkov -d . --framework terraform"

@@ -3,9 +3,9 @@
 [![CI](https://github.com/qlucent/openremedy/actions/workflows/ci.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Open-source, scanner-agnostic, verification-gated End-to-End (E2E) vulnerability remediation control plane** for **Packages (SCA)**, **Containers**, and **Code (SAST)**.
+**Open-source, scanner-agnostic, verification-gated End-to-End (E2E) vulnerability remediation control plane** for **Packages (SCA)**, **Containers**, **Code (SAST)**, and **Infrastructure-as-Code (IaC)**.
 
-OpenRemedy bridges the gap between *finding* vulnerabilities (Trivy, CodeQL, Semgrep, Anchore Grype, SARIF) and *shipping verified fixes*—routing mechanical upgrades to deterministic tools first and escalating complex SAST or breaking upgrades to local or API LLMs, while verifying every candidate patch inside an isolated sandbox before opening a Pull Request or Merge Request.
+OpenRemedy bridges the gap between *finding* vulnerabilities (Trivy, CodeQL, Semgrep, Anchore Grype, Checkov, SARIF) and *shipping verified fixes*—routing mechanical upgrades to deterministic tools first and escalating complex SAST or breaking upgrades to local or API LLMs, while verifying every candidate patch inside an isolated sandbox before opening a Pull Request or Merge Request.
 
 ---
 
@@ -16,7 +16,7 @@ flowchart TD
     subgraph S1["1. Scanner Ingestion & Normalization"]
         SC1["SARIF 2.1.0 (CodeQL / Semgrep / Snyk)"]
         SC2["Trivy JSON (SCA / Container / Dockerfile)"]
-        SC3["Semgrep JSON & Anchore Grype JSON"]
+        SC3["Semgrep / Grype / Checkov JSON"]
         NORM["Canonical Finding Normalizer"]
         SC1 --> NORM
         SC2 --> NORM
@@ -24,7 +24,7 @@ flowchart TD
     end
 
     subgraph S2["2. Deduplication, Grouping & Routing"]
-        GRP["FixUnit Grouper (1 PR per package / image / rule)"]
+        GRP["FixUnit Grouper (1 PR per package / image / rule / IaC file)"]
         PRI["Risk Prioritizer (Severity + KEV + EPSS + Runtime)"]
         RTR["Deterministic-First Strategy Router"]
         NORM --> GRP --> PRI --> RTR
@@ -32,11 +32,11 @@ flowchart TD
 
     subgraph S3["3. Pluggable Remediation Engines"]
         FX1["DeterministicBumpFixer (pom.xml, package.json, go.mod, requirements.txt)"]
-        FX2["DockerfileFixer / Renovate / Copacetic (Containers)"]
+        FX2["DockerfileFixer / IaCHardeningFixer / Renovate / Copacetic"]
         FX3["LLMAgentFixer (OpenAI-Compatible: Ollama / vLLM / SGLang / API)"]
         MEM["FixMemoryStore RAG (Past Verified Fixes)"]
         RTR -->|"Package CVE w/ fixed version"| FX1
-        RTR -->|"Dockerfile / Container OS"| FX2
+        RTR -->|"Dockerfile / Container / IaC"| FX2
         RTR -->|"SAST Code / Fallback"| FX3
         MEM -.->|"Top-K Reference Diffs"| FX3
     end
@@ -80,16 +80,17 @@ flowchart TD
 
 ## Key Features (`v0.1`)
 
-- **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, and **Anchore Grype JSON**.
-- **Smart Deduplication & Fix-Unit Grouping:** Collapses duplicate alerts and groups N CVEs into **1 clean PR per FixUnit** prioritized by severity, KEV, EPSS, and runtime exposure.
+- **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, **Anchore Grype JSON**, and **Checkov JSON** (Terraform & Kubernetes IaC).
+- **Smart Deduplication & Fix-Unit Grouping:** Collapses duplicate alerts and groups N CVEs or misconfigurations into **1 clean PR per FixUnit** prioritized by severity, KEV, EPSS, and runtime exposure.
 - **Deterministic-First Routing:**
   - `deterministic_bump`: Zero-LLM manifest version upgrades (`requirements.txt`, `package.json`, `pom.xml`, `go.mod`).
   - `dockerfile_fix`: Zero-LLM Dockerfile security hardening (`DS002` non-root `USER`, `DS005` `ADD` -> `COPY`).
+  - `iac_fix`: Zero-LLM Terraform & Kubernetes IaC hardening (S3 public ACLs, public access blocks, EBS encryption, K8s `privileged`/`allowPrivilegeEscalation`/`runAsNonRoot`/`readOnlyRootFilesystem`).
   - `renovate`: Self-hosted Renovate adapter for SCA & Dockerfile base-image updates.
   - `copacetic`: Project Copacetic (`copa`) adapter for Trivy-driven container OS layer patching.
   - `llm_agent`: OpenAI-compatible coding agent (works with local **Ollama**, **vLLM**, **SGLang**, or cloud APIs) with resilient `<think>`-block stripping and JSON-mode support.
 - **Fix-Memory RAG (`openremedy memory`):** Persists verified patches and injects top-K matching reference diffs (ranked by rule ID, CWE, ecosystem, and code pattern) into future LLM prompts with zero GPU fine-tuning required.
-- **Reproducible Benchmark Evaluator (`openremedy eval`):** 9 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, and **Docker** (SCA + SAST + Container).
+- **Reproducible Benchmark Evaluator (`openremedy eval`):** 11 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, **Docker**, **Terraform**, and **Kubernetes** (SCA + SAST + Container + IaC).
 - **Anti-Cheat Diff Policy Guard:** Deterministically blocks scanner suppressions (`# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`), deleted test assertions, CI file edits, and oversized diffs.
 - **GitHub, GitHub Enterprise (GHE) & GitLab Native:** Opens rich PRs / Merge Requests with CVE tables, verification evidence, and rollback notes—never auto-merges.
 - **Fine-Tuning Ready Trajectory Logger:** Records every run's steps, diffs, CI/scanner outcomes, and PR feedback in JSONL with built-in **SFT** and **DPO** dataset exporters.

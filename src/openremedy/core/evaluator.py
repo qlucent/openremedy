@@ -13,6 +13,7 @@ from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin
+from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
 from openremedy.plugins.scm.local_git import LocalGitSCM
@@ -55,6 +56,7 @@ def run_benchmark_suite(
     """Discover and execute all vulnerable benchmark suites in isolated temp workspaces."""
     sarif_scanner = SarifScanner()
     trivy_scanner = TrivyScanner()
+    checkov_scanner = CheckovScanner()
     results: list[BenchmarkResult] = []
     traj_store = TrajectoryStore(trajectory_file) if trajectory_file else None
 
@@ -63,7 +65,8 @@ def run_benchmark_suite(
     for bench_dir in bench_dirs:
         sarif_files = sorted(bench_dir.glob("*.sarif"))
         trivy_files = sorted(bench_dir.glob("trivy*.json"))
-        if not sarif_files and not trivy_files:
+        checkov_files = sorted(bench_dir.glob("checkov*.json"))
+        if not sarif_files and not trivy_files and not checkov_files:
             continue
 
         start = time.monotonic()
@@ -80,6 +83,8 @@ def run_benchmark_suite(
                 findings.extend(sarif_scanner.ingest(sf, repo_url=f"benchmark/{bench_dir.name}"))
             for tf in trivy_files:
                 findings.extend(trivy_scanner.ingest(tf, repo_url=f"benchmark/{bench_dir.name}"))
+            for cf in checkov_files:
+                findings.extend(checkov_scanner.ingest(cf, repo_url=f"benchmark/{bench_dir.name}"))
 
             ecosystem = str(detect_ecosystem(temp_repo).get("name", "unknown"))
             orch = RemediationOrchestrator(

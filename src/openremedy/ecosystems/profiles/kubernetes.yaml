@@ -1,0 +1,9 @@
+name: kubernetes
+detectors:
+  - file: deployment.yaml
+    tool: kubernetes
+    image: aquasec/trivy:latest
+    build_cmd: "trivy config --exit-code 0 ."
+    test_cmd: "trivy config --exit-code 1 ."
+rescan_commands:
+  iac: "checkov -d . --framework kubernetes"

@@ -1,0 +1,3 @@
+name: kubernetes
+build_cmd: "python -c \"import yaml; yaml.safe_load(open('deployment.yaml'))\""
+test_cmd: "python -c \"import yaml; sc=yaml.safe_load(open('deployment.yaml'))['spec']['template']['spec']['containers'][0]['securityContext']; assert sc['privileged'] is False and sc['allowPrivilegeEscalation'] is False and sc['runAsNonRoot'] is True and sc['readOnlyRootFilesystem'] is True\""

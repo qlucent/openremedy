@@ -41,6 +41,9 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
     if domain == Domain.CODE:
         return FixStrategy.LLM_AGENT
 
+    if domain == Domain.IAC:
+        return FixStrategy.IAC_FIX
+
     return FixStrategy.SUGGEST_ONLY
 
 
@@ -88,6 +91,10 @@ def group_findings(
         elif f.domain == Domain.CONTAINER:
             # Group all container CVEs for the same image/Dockerfile into 1 PR
             group_key = f"img:{f.image_ref or f.manifest_path or 'Dockerfile'}"
+        elif f.domain == Domain.IAC:
+            # Group all IaC misconfigs in the same Terraform/K8s file into 1 PR
+            file_path = f.manifest_path or (f.location.file_path if f.location else "")
+            group_key = f"iac:{file_path}"
         else:
             # SAST code alerts: group by rule + file path
             file_path = f.location.file_path if f.location else ""
@@ -139,6 +146,11 @@ def _build_summary(domain: Domain, findings: list[Finding]) -> str:
     if domain == Domain.CONTAINER:
         target = findings[0].image_ref or findings[0].manifest_path or "container image"
         return f"Remediate {len(findings)} container vulnerability(ies) in {target}"
+    if domain == Domain.IAC:
+        target = findings[0].manifest_path or (
+            findings[0].location.file_path if findings[0].location else "IaC manifest"
+        )
+        return f"Harden {len(findings)} IaC misconfiguration(s) in {target}"
     rule = findings[0].rule_id or findings[0].title
     loc = findings[0].location.file_path if findings[0].location else "source"
     return f"Fix {rule} in {loc}"

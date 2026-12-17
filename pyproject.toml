@@ -66,10 +66,12 @@ sarif = "openremedy.plugins.scanners.sarif:SarifScanner"
 trivy = "openremedy.plugins.scanners.trivy:TrivyScanner"
 semgrep = "openremedy.plugins.scanners.semgrep:SemgrepScanner"
 grype = "openremedy.plugins.scanners.grype:GrypeScanner"
+checkov = "openremedy.plugins.scanners.checkov:CheckovScanner"
 
 [project.entry-points."openremedy.fixers"]
 deterministic_bump = "openremedy.plugins.fixers.deterministic:DeterministicBumpFixer"
 dockerfile_fix = "openremedy.plugins.fixers.dockerfile:DockerfileFixer"
+iac_fix = "openremedy.plugins.fixers.iac:IaCHardeningFixer"
 renovate = "openremedy.plugins.fixers.renovate:RenovateFixer"
 copacetic = "openremedy.plugins.fixers.copacetic:CopaceticFixer"
 llm_agent = "openremedy.plugins.fixers.llm_agent:LLMAgentFixer"

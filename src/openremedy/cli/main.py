@@ -17,11 +17,13 @@ from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.fixers.copacetic import CopaceticFixer
 from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
 from openremedy.plugins.fixers.dockerfile import DockerfileFixer
+from openremedy.plugins.fixers.iac import IaCHardeningFixer
 from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
 from openremedy.plugins.fixers.renovate import RenovateFixer
 from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
 from openremedy.plugins.sandboxes.docker import DockerSandbox
 from openremedy.plugins.sandboxes.local import LocalSandbox
+from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.semgrep import SemgrepScanner
@@ -51,6 +53,7 @@ def _ingest_reports(
     trivy: list[Path],
     semgrep: list[Path] | None = None,
     grype: list[Path] | None = None,
+    checkov: list[Path] | None = None,
     repo_url: str = "",
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -58,6 +61,7 @@ def _ingest_reports(
     trivy_scanner = TrivyScanner()
     semgrep_scanner = SemgrepScanner()
     grype_scanner = GrypeScanner()
+    checkov_scanner = CheckovScanner()
 
     for path in sarif:
         findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
@@ -67,6 +71,8 @@ def _ingest_reports(
         findings.extend(semgrep_scanner.ingest(path, repo_url=repo_url))
     for path in grype or []:
         findings.extend(grype_scanner.ingest(path, repo_url=repo_url))
+    for path in checkov or []:
+        findings.extend(checkov_scanner.ingest(path, repo_url=repo_url))
     return findings
 
 
@@ -91,11 +97,12 @@ def plan(
     trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
     semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
+    checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
-    findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, repo_url=repo_url)
+    findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
     units = group_findings(findings, min_severity=min_severity)
 
     table = Table(title=f"OpenRemedy Plan ({len(findings)} findings -> {len(units)} FixUnits)")
@@ -125,6 +132,7 @@ def remediate(
     trivy: list[Path] = typer.Option([], "--trivy", help="Trivy JSON report(s)"),
     semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
+    checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
@@ -147,16 +155,20 @@ def remediate(
         trivy,
         semgrep=semgrep,
         grype=grype,
+        checkov=checkov,
         repo_url=github_repo or gitlab_project or str(repo),
     )
     if not findings:
-        console.print("[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, or --grype reports.[/yellow]")
+        console.print(
+            "[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, --grype, or --checkov reports.[/yellow]"
+        )
         raise typer.Exit(code=0)
 
     fix_memory = FixMemoryStore(memory_file) if memory_file else None
     fixers = {
         "deterministic_bump": DeterministicBumpFixer(),
         "dockerfile_fix": DockerfileFixer(),
+        "iac_fix": IaCHardeningFixer(),
         "renovate": RenovateFixer(),
         "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
     }
@@ -235,6 +247,7 @@ def eval_benchmarks(
     fixers = {
         "deterministic_bump": DeterministicBumpFixer(),
         "dockerfile_fix": DockerfileFixer(),
+        "iac_fix": IaCHardeningFixer(),
         "renovate": RenovateFixer(),
         "copacetic": CopaceticFixer(),
     }

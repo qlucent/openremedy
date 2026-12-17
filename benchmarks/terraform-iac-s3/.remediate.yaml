@@ -1,0 +1,3 @@
+name: terraform
+build_cmd: "python -c \"txt=open('main.tf').read(); assert 'aws_s3_bucket' in txt\""
+test_cmd: "python -c \"txt=open('main.tf').read(); assert 'public-read' not in txt and 'encrypted         = true' in txt and 'block_public_acls       = true' in txt\""
