@@ -231,6 +231,7 @@ def remediate(
         "renovate": RenovateFixer(),
         "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
     }
+    poc_provider = None
     if enable_llm:
         llm = OpenAICompatLLM(
             base_url=llm_base_url,
@@ -244,6 +245,10 @@ def remediate(
             fix_memory=fix_memory,
             agent_mode=agent_mode,
         )
+        if verify_poc:
+            from openremedy.core.poc_verifier import LLMPoCGenerator
+
+            poc_provider = LLMPoCGenerator(llm=llm, model=llm_model)
 
     policy_guard = PatchPolicyGuard(policy_cfg.to_policy_config())
     verifier = DockerSandbox(policy_guard=policy_guard) if sandbox == "docker" else LocalSandbox(policy_guard=policy_guard)
@@ -262,6 +267,7 @@ def remediate(
         fix_memory=fix_memory,
         vex_statements=_load_vex_files(vex),
         policy_config=policy_cfg,
+        poc_provider=poc_provider,
         config=OrchestratorConfig(
             min_severity=min_severity if config_file is None else policy_cfg.min_severity,
             max_prs_per_run=max_prs if config_file is None else policy_cfg.max_prs_per_run,
@@ -618,6 +624,7 @@ def eval_patcheval(
     llm_model: str = typer.Option("qwen3.5:4b", "--llm-model", help="Model name to evaluate"),
     llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort"),
     agent_mode: str = typer.Option("auto", "--agent-mode"),
+    max_retries: int = typer.Option(2, "--max-retries", help="Max feedback retry attempts per CVE"),
     predictions_out: Path = typer.Option(Path("patcheval_predictions.jsonl"), "--predictions-out"),
     json_out: Path | None = typer.Option(None, "--json-out"),
 ) -> None:
@@ -636,12 +643,14 @@ def eval_patcheval(
         fixer=fixer,
         workspaces_root=workspaces_dir,
         model_name=llm_model,
+        max_retries=max_retries,
         predictions_out=predictions_out,
     )
 
     table = Table(title=f"OpenRemedy PatchEval-Verified Scorecard ({report.model_name})")
     table.add_column("CVE ID", style="cyan", no_wrap=True)
     table.add_column("Status", no_wrap=True)
+    table.add_column("Attempts", justify="right")
     table.add_column("Policy", justify="center")
     table.add_column("PoC", justify="center")
     table.add_column("Time (s)", justify="right")
@@ -651,6 +660,7 @@ def eval_patcheval(
         table.add_row(
             pred.cve_id,
             pred.status,
+            str(pred.attempts),
             "PASS" if pred.policy_passed else "FAIL",
             poc_col,
             f"{pred.duration_seconds:.2f}",

@@ -88,3 +88,57 @@ def test_poc_verifier_rejects_unsafe_or_traversal_pocs(tmp_path: Path) -> None:
     assert any("outside workspace" in v for v in res.safety_violations)
     assert any("destructive_rm" in v for v in res.safety_violations)
     assert any("network_exfil_cli" in v for v in res.safety_violations)
+
+
+def test_llm_poc_generator_redacts_secrets_and_rejects_unsafe_pocs(tmp_path: Path) -> None:
+    import json
+
+    from openremedy.core.models import Finding, Severity
+    from openremedy.core.poc_verifier import LLMPoCGenerator
+
+    leaked = "AKIA" + "IOSFODNN7EXAMPLE"
+    (tmp_path / "app.py").write_text(f"KEY = '{leaked}'\ndef check(x): return x\n", encoding="utf-8")
+    seen_prompts: list[str] = []
+
+    class _SafeLLM:
+        name = "stub"
+
+        def chat(self, messages: list[dict], model: str | None = None, temperature: float = 0.0) -> str:
+            seen_prompts.append("\n".join(str(m.get("content", "")) for m in messages))
+            return json.dumps(
+                {
+                    "test_path": "test_poc.py",
+                    "test_code": "assert True\n",
+                    "command": ["python", "test_poc.py"],
+                    "rationale": "reproduce issue",
+                }
+            )
+
+    class _UnsafeLLM:
+        name = "stub-unsafe"
+
+        def chat(self, messages: list[dict], model: str | None = None, temperature: float = 0.0) -> str:
+            return json.dumps(
+                {
+                    "test_path": "test_poc.py",
+                    "test_code": "import shutil; shutil.rmtree('/tmp')\n",
+                    "command": ["python", "test_poc.py"],
+                }
+            )
+
+    unit = FixUnit(
+        id="FU-POC-GEN",
+        repo_url="example/app",
+        domain=Domain.CODE,
+        findings=[Finding(scanner="semgrep", domain=Domain.CODE, severity=Severity.HIGH, title="Bug")],
+        recommended_strategy=FixStrategy.LLM_AGENT,
+        target_files=["app.py"],
+    )
+
+    poc = LLMPoCGenerator(_SafeLLM()).generate(unit, tmp_path)
+    assert poc is not None
+    assert poc.command[0] == sys.executable
+    assert leaked not in seen_prompts[0]
+    assert "[REDACTED:AWS_ACCESS_KEY]" in seen_prompts[0]
+
+    assert LLMPoCGenerator(_UnsafeLLM()).generate(unit, tmp_path) is None

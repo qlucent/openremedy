@@ -124,3 +124,104 @@ def test_patcheval_adapter_verifies_poc_blocks_cheats_and_exports_jsonl(tmp_path
     assert len(exported) == 2
     assert exported[0]["cve_id"] == "CVE-2024-GOOD"
     assert "model_patch" in exported[0]
+
+
+def test_patcheval_retries_on_poc_failure_and_recovers_on_second_attempt(tmp_path: Path) -> None:
+    ws = tmp_path / "workspaces" / "CVE-2024-RETRY"
+    ws.mkdir(parents=True)
+    (ws / "files.py").write_text(
+        "from pathlib import Path\ndef read_f(base: Path, rel: str) -> str:\n    return (base / rel).read_text()\n",
+        encoding="utf-8",
+    )
+
+    class _RetryLLM:
+        name = "retry-stub"
+        calls = 0
+
+        def chat(self, messages: list[dict], model: str | None = None, temperature: float = 0.0) -> str:
+            self.calls += 1
+            prompt = "\n".join(str(m.get("content", "")) for m in messages)
+            if self.calls == 1:
+                # First attempt forgets base.resolve() -> PoC fails!
+                return json.dumps(
+                    {
+                        "summary": "Check traversal",
+                        "rationale": "attempt 1",
+                        "edits": [
+                            {
+                                "file_path": "files.py",
+                                "new_content": (
+                                    "from pathlib import Path\n"
+                                    "def read_f(base: Path, rel: str) -> str:\n"
+                                    "    t = (base / rel).resolve()\n"
+                                    "    if not t.is_relative_to(base):\n"
+                                    "        raise ValueError('traversal')\n"
+                                    "    return t.read_text()\n"
+                                ),
+                            }
+                        ],
+                    }
+                )
+            # Second attempt receives PoC failure feedback and fixes base.resolve()!
+            assert "FAILED the live security PoC test" in prompt
+            return json.dumps(
+                {
+                    "summary": "Fix traversal with base.resolve()",
+                    "rationale": "attempt 2",
+                    "edits": [
+                        {
+                            "file_path": "files.py",
+                            "new_content": (
+                                "from pathlib import Path\n"
+                                "def read_f(base: Path, rel: str) -> str:\n"
+                                "    t = (base / rel).resolve()\n"
+                                "    if not t.is_relative_to(base.resolve()):\n"
+                                "        raise ValueError('traversal')\n"
+                                "    return t.read_text()\n"
+                            ),
+                        }
+                    ],
+                }
+            )
+
+    manifest = tmp_path / "retry.jsonl"
+    manifest.write_text(
+        json.dumps(
+            {
+                "cve_id": "CVE-2024-RETRY",
+                "repo": "example/files",
+                "language": "python",
+                "cwe_id": "CWE-22",
+                "problem_statement": "Path traversal in read_f",
+                "target_files": ["files.py"],
+                "poc_test_path": "poc.py",
+                "poc_test_code": (
+                    "from pathlib import Path\n"
+                    "from files import read_f\n"
+                    "p = Path('pub'); p.mkdir(exist_ok=True)\n"
+                    "(p / 'ok.txt').write_text('ok')\n"
+                    "Path('sec.txt').write_text('secret')\n"
+                    "assert read_f(p, 'ok.txt') == 'ok'\n"
+                    "try:\n"
+                    "    read_f(p, '../sec.txt')\n"
+                    "    raise AssertionError('traversal allowed')\n"
+                    "except ValueError:\n"
+                    "    pass\n"
+                ),
+                "poc_command": [sys.executable, "poc.py"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = run_patcheval(
+        load_patcheval_manifest(manifest),
+        fixer=LLMAgentFixer(llm=_RetryLLM(), agent_mode="single"),
+        workspaces_root=tmp_path / "workspaces",
+        model_name="retry-model",
+        max_retries=2,
+    )
+    assert report.poc_verified == 1
+    assert report.predictions[0].attempts == 2
+    assert report.predictions[0].status == "verified_poc"

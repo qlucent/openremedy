@@ -47,6 +47,7 @@ class PatchEvalPrediction(BaseModel):
     policy_passed: bool = False
     policy_violations: list[str] = Field(default_factory=list)
     poc_passed: bool | None = None
+    attempts: int = 1
     status: str = "no_patch"
     duration_seconds: float = 0.0
 
@@ -121,9 +122,10 @@ def run_patcheval(
     workspaces_root: Path | None = None,
     policy_guard: PatchPolicyGuard | None = None,
     model_name: str = "openremedy-llm",
+    max_retries: int = 2,
     predictions_out: Path | None = None,
 ) -> PatchEvalReport:
-    """Evaluate a fixer against PatchEval-Verified CVE tasks and optionally export predictions JSONL."""
+    """Evaluate a fixer against PatchEval-Verified CVE tasks with PoC/policy retry feedback."""
     guard = policy_guard or PatchPolicyGuard()
     poc_verifier = PoCVerifier()
     predictions: list[PatchEvalPrediction] = []
@@ -136,6 +138,7 @@ def run_patcheval(
                 PatchEvalPrediction(
                     cve_id=task.cve_id,
                     model_name_or_path=model_name,
+                    attempts=0,
                     status="missing_workspace",
                     duration_seconds=round(time.monotonic() - start, 2),
                 )
@@ -143,46 +146,73 @@ def run_patcheval(
             continue
 
         unit = task_to_fix_unit(task)
-        proposal = fixer.propose_fix(unit, ws)
-        if proposal is None or not proposal.diff.strip():
-            predictions.append(
-                PatchEvalPrediction(
-                    cve_id=task.cve_id,
-                    model_name_or_path=model_name,
-                    status="no_patch",
-                    duration_seconds=round(time.monotonic() - start, 2),
-                )
-            )
-            continue
-
-        pol = guard.evaluate_diff(proposal.diff, fix_unit=unit)
-        poc_passed: bool | None = None
-        if pol.passed and task.poc_test_path and task.poc_test_code and task.poc_command:
-            poc = SecurityPoC(
+        poc = (
+            SecurityPoC(
                 test_path=task.poc_test_path,
                 test_code=task.poc_test_code,
                 command=task.poc_command,
             )
-            poc_passed = poc_verifier.verify(ws, poc, proposal).passed
+            if task.poc_test_path and task.poc_test_code and task.poc_command
+            else None
+        )
 
-        if not pol.passed:
-            status = "policy_rejected"
-        elif poc_passed is False:
-            status = "poc_failed"
-        elif poc_passed is True:
-            status = "verified_poc"
-        else:
-            status = "policy_passed"
+        feedback: str | None = None
+        last_patch = ""
+        last_pol_passed = False
+        last_pol_violations: list[str] = []
+        last_poc_passed: bool | None = None
+        last_status = "no_patch"
+        attempts_used = 0
+
+        for attempt in range(1, max(1, 1 + max_retries) + 1):
+            attempts_used = attempt
+            proposal = fixer.propose_fix(unit, ws, feedback=feedback)
+            if proposal is None or not proposal.diff.strip():
+                last_status = "no_patch"
+                feedback = "Previous response produced no valid file edits. Return complete valid JSON edits."
+                continue
+
+            pol = guard.evaluate_diff(proposal.diff, fix_unit=unit)
+            last_pol_passed = pol.passed
+            last_pol_violations = list(pol.violations)
+
+            if not pol.passed:
+                last_status = "policy_rejected"
+                last_patch = ""
+                feedback = "PATCH POLICY VIOLATIONS (fix without suppressions or test deletions):\n- " + "\n- ".join(
+                    pol.violations
+                )
+                continue
+
+            last_patch = proposal.diff
+            if poc is None:
+                last_poc_passed = None
+                last_status = "policy_passed"
+                break
+
+            poc_res = poc_verifier.verify(ws, poc, proposal)
+            last_poc_passed = poc_res.passed
+            if poc_res.passed:
+                last_status = "verified_poc"
+                break
+
+            last_status = "poc_failed"
+            err_detail = (poc_res.post_patch_output or poc_res.pre_patch_output or "PoC failed").strip()
+            feedback = (
+                f"Attempt {attempt} patch FAILED the live security PoC test. "
+                f"Fix the bug or cross-platform issue cleanly:\n\n{err_detail[:1200]}"
+            )
 
         predictions.append(
             PatchEvalPrediction(
                 cve_id=task.cve_id,
                 model_name_or_path=model_name,
-                model_patch=proposal.diff if pol.passed else "",
-                policy_passed=pol.passed,
-                policy_violations=pol.violations,
-                poc_passed=poc_passed,
-                status=status,
+                model_patch=last_patch if last_pol_passed else "",
+                policy_passed=last_pol_passed,
+                policy_violations=last_pol_violations,
+                poc_passed=last_poc_passed,
+                attempts=attempts_used,
+                status=last_status,
                 duration_seconds=round(time.monotonic() - start, 2),
             )
         )

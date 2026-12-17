@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from openremedy.core.models import PatchProposal
+from openremedy.core.models import FixUnit, PatchProposal
+from openremedy.core.redactor import SecretRedactor
+from openremedy.plugins.base import LLMPlugin
 from openremedy.plugins.sandboxes.local import apply_edits
 
 UNSAFE_POC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -129,3 +133,107 @@ class PoCVerifier:
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, str(exc)
         return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
+
+
+POC_GEN_SYSTEM_PROMPT = """You are OpenRemedy's security PoC generator.
+Write a minimal, 100% LOCAL, non-destructive security regression test that:
+1. FAILS (exits non-zero / raises AssertionError) against the current vulnerable code.
+2. PASSES (exits 0) once the vulnerability is fixed cleanly without breaking legitimate behavior.
+3. NEVER makes network calls, NEVER deletes system files, NEVER escapes the workspace directory.
+
+Respond ONLY with valid JSON:
+{
+  "test_path": "test_openremedy_poc.py",
+  "test_code": "...",
+  "command": ["python", "test_openremedy_poc.py"],
+  "rationale": "What exploit payload this reproduces"
+}
+"""
+
+
+class LLMPoCGenerator:
+    """Generates safety-checked local SecurityPoC tests for SAST FixUnits using any LLMPlugin."""
+
+    def __init__(
+        self,
+        llm: LLMPlugin,
+        model: str | None = None,
+        redactor: SecretRedactor | None = None,
+    ) -> None:
+        self.llm = llm
+        self.model = model
+        self.redactor = redactor or SecretRedactor(redact_pii=True)
+
+    def __call__(self, fix_unit: FixUnit, workspace_dir: Path) -> SecurityPoC | None:
+        return self.generate(fix_unit, workspace_dir)
+
+    def generate(self, fix_unit: FixUnit, workspace_dir: Path) -> SecurityPoC | None:
+        if not fix_unit.target_files:
+            return None
+
+        snippets: list[str] = []
+        for rel in fix_unit.target_files[:3]:
+            fp = workspace_dir / rel
+            if fp.exists() and fp.is_file():
+                safe_src = self.redactor.redact(fp.read_text(encoding="utf-8", errors="ignore")[:8000]).redacted_text
+                snippets.append(f"### FILE: {rel}\n```\n{safe_src}\n```")
+        if not snippets:
+            return None
+
+        findings_desc = "\n".join(
+            f"- [{f.rule_id or f.cve_id}] {f.title}: {self.redactor.redact(f.description[:400]).redacted_text}"
+            for f in fix_unit.findings[:5]
+        )
+        user_prompt = (
+            f"FixUnit: {fix_unit.summary}\nFindings:\n{findings_desc}\n\n"
+            + "\n\n".join(snippets)
+        )
+
+        try:
+            raw = self.llm.chat(
+                [
+                    {"role": "system", "content": POC_GEN_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=self.model,
+                temperature=0.0,
+            )
+        except Exception:
+            return None
+
+        parsed = _extract_json_dict(raw)
+        if not parsed:
+            return None
+
+        cmd = parsed.get("command")
+        if isinstance(cmd, list) and cmd and str(cmd[0]).lower() in {"python", "python3"}:
+            cmd = [sys.executable, *[str(a) for a in cmd[1:]]]
+
+        try:
+            poc = SecurityPoC(
+                test_path=str(parsed.get("test_path") or "test_openremedy_poc.py"),
+                test_code=str(parsed.get("test_code") or ""),
+                command=[str(c) for c in (cmd or [])],
+                rationale=str(parsed.get("rationale") or ""),
+            )
+        except Exception:
+            return None
+
+        if not poc.test_code.strip() or PoCVerifier.check_poc_safety(poc):
+            return None
+        return poc
+
+
+def _extract_json_dict(raw: str) -> dict | None:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
+    candidate = fence.group(1) if fence else cleaned
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(candidate[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
