@@ -598,6 +598,63 @@ def benchmark_live(
         markdown_out.write_text(render_live_markdown_summary(report), encoding="utf-8")
 
 
+@app.command("eval-patcheval")
+def eval_patcheval(
+    manifest: Path = typer.Option(..., "--manifest", help="PatchEval-Verified JSON/JSONL manifest"),
+    workspaces_dir: Path | None = typer.Option(None, "--workspaces-dir", help="Root dir of per-CVE checkouts"),
+    llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
+    llm_model: str = typer.Option("qwen3.5:4b", "--llm-model", help="Model name to evaluate"),
+    llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort"),
+    agent_mode: str = typer.Option("auto", "--agent-mode"),
+    predictions_out: Path = typer.Option(Path("patcheval_predictions.jsonl"), "--predictions-out"),
+    json_out: Path | None = typer.Option(None, "--json-out"),
+) -> None:
+    """Run OpenRemedy's LLM agent against a PatchEval-Verified CVE manifest and export predictions JSONL."""
+    from openremedy.benchmarks.patcheval import load_patcheval_manifest, run_patcheval
+
+    llm = OpenAICompatLLM(
+        base_url=llm_base_url,
+        default_model=llm_model,
+        reasoning_effort=llm_reasoning_effort,
+    )
+    fixer = LLMAgentFixer(llm=llm, model=llm_model, agent_mode=agent_mode)
+    tasks = load_patcheval_manifest(manifest)
+    report = run_patcheval(
+        tasks,
+        fixer=fixer,
+        workspaces_root=workspaces_dir,
+        model_name=llm_model,
+        predictions_out=predictions_out,
+    )
+
+    table = Table(title=f"OpenRemedy PatchEval-Verified Scorecard ({report.model_name})")
+    table.add_column("CVE ID", style="cyan", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Policy", justify="center")
+    table.add_column("PoC", justify="center")
+    table.add_column("Time (s)", justify="right")
+
+    for pred in report.predictions:
+        poc_col = "-" if pred.poc_passed is None else ("PASS" if pred.poc_passed else "FAIL")
+        table.add_row(
+            pred.cve_id,
+            pred.status,
+            "PASS" if pred.policy_passed else "FAIL",
+            poc_col,
+            f"{pred.duration_seconds:.2f}",
+        )
+    console.print(table)
+    console.print(
+        f"[bold]Policy Pass Rate:[/bold] {report.policy_pass_rate:.1f}% "
+        f"({report.policy_passed}/{report.total_tasks}) | "
+        f"[bold]Predictions:[/bold] {predictions_out}"
+    )
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+
 @memory_app.command("list")
 def memory_list(
     memory_file: Path = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
