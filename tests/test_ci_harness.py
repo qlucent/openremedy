@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -11,6 +12,14 @@ from openremedy.cli.main import app
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCHMARKS = ROOT / "benchmarks"
+
+
+def test_pyproject_metadata_structure_is_valid() -> None:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    proj = data["project"]
+    assert isinstance(proj["keywords"], list) and len(proj["keywords"]) > 0
+    assert isinstance(proj["dependencies"], list) and len(proj["dependencies"]) > 0
+    assert all(isinstance(v, str) for v in proj["urls"].values())
 
 
 def test_ci_templates_are_valid_yaml() -> None:

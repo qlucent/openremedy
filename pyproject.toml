@@ -5,16 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "openremedy"
 version = "0.5.0"
-description = "Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane (Packages, Containers, Code)."
+description = "Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane (Packages, Containers, Code, IaC)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 authors = [{ name = "qlucent" }]
-
-[project.urls]
-Homepage = "https://github.com/qlucent/openremedy"
-Repository = "https://github.com/qlucent/openremedy"
-Issues = "https://github.com/qlucent/openremedy/issues"
 keywords = [
     "appsec",
     "prodsec",
@@ -45,6 +40,11 @@ dependencies = [
     "PyYAML>=6.0.1",
     "httpx>=0.27.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/qlucent/openremedy"
+Repository = "https://github.com/qlucent/openremedy"
+Issues = "https://github.com/qlucent/openremedy/issues"
 
 [project.optional-dependencies]
 dev = [
