@@ -6,8 +6,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from openremedy.core.codeowners import CodeOwnersMatcher
+from openremedy.core.config import OpenRemedyConfig, SemverAction, classify_semver_bump
 from openremedy.core.grouper import group_findings
 from openremedy.core.models import (
+    Domain,
     Finding,
     FixStrategy,
     FixUnit,
@@ -46,6 +49,7 @@ class RemediationOrchestrator:
         trajectory_store: TrajectoryStore | None = None,
         fix_memory: FixMemoryStore | None = None,
         vex_statements: list[VexStatement] | None = None,
+        policy_config: OpenRemedyConfig | None = None,
         config: OrchestratorConfig | None = None,
     ) -> None:
         self.fixers = fixers
@@ -54,6 +58,7 @@ class RemediationOrchestrator:
         self.trajectory_store = trajectory_store
         self.fix_memory = fix_memory
         self.vex_statements = vex_statements or []
+        self.policy_config = policy_config or OpenRemedyConfig()
         self.config = config or OrchestratorConfig()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
@@ -93,9 +98,16 @@ class RemediationOrchestrator:
             skip_unreachable=self.config.skip_unreachable,
         )
         ecosystem_profile = detect_ecosystem(workspace_dir)
+        codeowners = (
+            CodeOwnersMatcher.from_repo(workspace_dir)
+            if self.policy_config.auto_assign_codeowners
+            else CodeOwnersMatcher([])
+        )
         opened_count = 0
 
         for unit in fix_units:
+            if not unit.reviewers and unit.target_files:
+                unit.reviewers = codeowners.resolve_reviewers(unit.target_files)
             if opened_count >= self.config.max_prs_per_run:
                 outcomes.append(
                     RemediationOutcome(
@@ -125,6 +137,34 @@ class RemediationOrchestrator:
                 status="suggest_only",
                 message="No automated fix strategy available; flagged for manual/VEX review.",
             )
+
+        # Enforce blocked_paths policy-as-code rules
+        blocked_hits = [p for p in unit.target_files if self.policy_config.is_path_blocked(p)]
+        if blocked_hits:
+            return RemediationOutcome(
+                fix_unit=unit,
+                status="skipped",
+                message=f"Target path blocked by policy: {', '.join(blocked_hits)}",
+            )
+
+        # Enforce semver upgrade policy for package upgrades (e.g., auto-draft major bumps)
+        effective_draft = self.config.draft_pr
+        if unit.domain == Domain.PACKAGE:
+            semver_action = self._resolve_semver_action(unit)
+            if semver_action == SemverAction.SKIP:
+                return RemediationOutcome(
+                    fix_unit=unit,
+                    status="skipped",
+                    message="Skipped by semver upgrade policy.",
+                )
+            if semver_action == SemverAction.SUGGEST_ONLY:
+                return RemediationOutcome(
+                    fix_unit=unit,
+                    status="suggest_only",
+                    message="Semver upgrade policy requires manual review (suggest_only).",
+                )
+            if semver_action == SemverAction.DRAFT_PR:
+                effective_draft = True
 
         fixer_chain = self._resolve_fixer_chain(unit)
         if not fixer_chain:
@@ -209,7 +249,7 @@ class RemediationOrchestrator:
                         fix_unit=unit,
                         patch=patch,
                         verification=verification,
-                        draft=self.config.draft_pr,
+                        draft=effective_draft,
                     )
                     self._record_trajectory(
                         TrajectoryRecord(
@@ -288,6 +328,18 @@ class RemediationOrchestrator:
             if plugin and plugin.can_handle(unit):
                 chain.append(plugin)
         return chain
+
+    def _resolve_semver_action(self, unit: FixUnit) -> SemverAction:
+        bumps = {
+            classify_semver_bump(f.installed_version, f.fixed_version)
+            for f in unit.findings
+            if f.fixed_version
+        }
+        if "major" in bumps:
+            return self.policy_config.semver.major
+        if "minor" in bumps:
+            return self.policy_config.semver.minor
+        return self.policy_config.semver.patch
 
     def _record_trajectory(self, record: TrajectoryRecord) -> None:
         if self.trajectory_store is not None:

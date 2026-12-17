@@ -9,10 +9,12 @@ from rich.console import Console
 from rich.table import Table
 
 from openremedy import __version__
+from openremedy.core.config import load_config
 from openremedy.core.evaluator import run_benchmark_suite
 from openremedy.core.grouper import group_findings
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
+from openremedy.core.policy import PatchPolicyGuard
 from openremedy.core.vex import VexStatement, apply_vex_filter, load_vex_statements
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.fixers.copacetic import CopaceticFixer
@@ -164,10 +166,12 @@ def remediate(
     dry_run: bool = typer.Option(True, "--dry-run/--open-pr", help="Export verified patches locally or open PRs"),
     max_prs: int = typer.Option(3, "--max-prs", help="Maximum PRs per run"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+    config_file: Path | None = typer.Option(None, "--config", help="Path to openremedy.yaml policy config"),
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
     memory_file: Path | None = typer.Option(None, "--memory-file", help="Fix-Memory JSONL store for RAG"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
+    policy_cfg = load_config(config_file, workspace_dir=repo)
     findings = _ingest_reports(
         sarif,
         trivy,
@@ -199,7 +203,8 @@ def remediate(
         )
         fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model, fix_memory=fix_memory)
 
-    verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
+    policy_guard = PatchPolicyGuard(policy_cfg.to_policy_config())
+    verifier = DockerSandbox(policy_guard=policy_guard) if sandbox == "docker" else LocalSandbox(policy_guard=policy_guard)
     if not dry_run and github_repo:
         scm = GitHubSCM(repo=github_repo, api_base_url=github_api_url)
     elif not dry_run and gitlab_project:
@@ -214,11 +219,14 @@ def remediate(
         trajectory_store=TrajectoryStore(trajectory_file),
         fix_memory=fix_memory,
         vex_statements=_load_vex_files(vex),
+        policy_config=policy_cfg,
         config=OrchestratorConfig(
-            min_severity=min_severity,
-            max_prs_per_run=max_prs,
+            min_severity=min_severity if config_file is None else policy_cfg.min_severity,
+            max_prs_per_run=max_prs if config_file is None else policy_cfg.max_prs_per_run,
+            max_retries=policy_cfg.max_retries,
             dry_run=dry_run,
-            skip_unreachable=skip_unreachable,
+            skip_unfixed_packages=policy_cfg.skip_unfixed_packages,
+            skip_unreachable=skip_unreachable or policy_cfg.skip_unreachable,
         ),
     )
 

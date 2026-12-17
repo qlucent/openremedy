@@ -109,10 +109,15 @@ def render_pr_body(
         f"| `{f.cve_id or f.rule_id or f.id}` | **{f.severity.value.upper()}** | `{f.scanner}` | {f.title} |"
         for f in fix_unit.findings
     )
+    reviewers_line = (
+        f"\n**Suggested Reviewers (CODEOWNERS):** {', '.join(f'`{r}`' for r in fix_unit.reviewers)}"
+        if fix_unit.reviewers
+        else ""
+    )
     return f"""## Security Remediation Summary (`{fix_unit.id}`)
 
 **Strategy / Fixer:** `{patch.fixer_name}`{f' (`{patch.model_name}`)' if patch.model_name else ''}
-**Priority Score:** `{fix_unit.priority_score}/100`
+**Priority Score:** `{fix_unit.priority_score}/100`{reviewers_line}
 
 ### Findings Addressed
 | Identifier | Severity | Scanner | Title |

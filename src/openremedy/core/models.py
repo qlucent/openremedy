@@ -118,6 +118,7 @@ class FixUnit(BaseModel):
     target_files: list[str] = Field(default_factory=list)
     priority_score: float = 0.0
     summary: str = ""
+    reviewers: list[str] = Field(default_factory=list)
 
     @property
     def max_severity(self) -> Severity:
