@@ -26,6 +26,8 @@ class KubernetesSandbox:
         cpu_limit: str = "2",
         memory_limit: str = "2Gi",
         ttl_seconds_after_finished: int = 300,
+        ca_cert_configmap: str | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.namespace = namespace
         self.policy_guard = policy_guard or PatchPolicyGuard()
@@ -33,6 +35,8 @@ class KubernetesSandbox:
         self.cpu_limit = cpu_limit
         self.memory_limit = memory_limit
         self.ttl_seconds_after_finished = ttl_seconds_after_finished
+        self.ca_cert_configmap = ca_cert_configmap
+        self.extra_env = dict(extra_env or {})
 
     def build_job_manifest(
         self,
@@ -46,6 +50,55 @@ class KubernetesSandbox:
         build_cmd = ecosystem_profile.get("build_cmd") or "true"
         test_cmd = ecosystem_profile.get("test_cmd") or "true"
         combined_cmd = f"set -euo pipefail; {build_cmd} && {test_cmd}"
+
+        env_vars = dict(self.extra_env)
+        volume_mounts: list[dict[str, Any]] = []
+        volumes: list[dict[str, Any]] = []
+        if self.ca_cert_configmap:
+            ca_mount_dir = "/etc/ssl/openremedy-ca"
+            ca_file = f"{ca_mount_dir}/ca.crt"
+            volume_mounts.append({"name": "custom-ca", "mountPath": ca_mount_dir, "readOnly": True})
+            volumes.append({"name": "custom-ca", "configMap": {"name": self.ca_cert_configmap}})
+            env_vars.setdefault("SSL_CERT_FILE", ca_file)
+            env_vars.setdefault("REQUESTS_CA_BUNDLE", ca_file)
+            env_vars.setdefault("NODE_EXTRA_CA_CERTS", ca_file)
+
+        container_spec: dict[str, Any] = {
+            "name": "verifier",
+            "image": image,
+            "command": ["sh", "-lc", combined_cmd],
+            "workingDir": "/workspace",
+            "securityContext": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+            "resources": {
+                "limits": {
+                    "cpu": self.cpu_limit,
+                    "memory": self.memory_limit,
+                },
+                "requests": {
+                    "cpu": "250m",
+                    "memory": "512Mi",
+                },
+            },
+        }
+        if env_vars:
+            container_spec["env"] = [{"name": k, "value": v} for k, v in sorted(env_vars.items())]
+        if volume_mounts:
+            container_spec["volumeMounts"] = volume_mounts
+
+        pod_spec: dict[str, Any] = {
+            "restartPolicy": "Never",
+            "automountServiceAccountToken": False,
+            "securityContext": {
+                "runAsNonRoot": True,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [container_spec],
+        }
+        if volumes:
+            pod_spec["volumes"] = volumes
 
         return {
             "apiVersion": "batch/v1",
@@ -63,38 +116,7 @@ class KubernetesSandbox:
                 "backoffLimit": 0,
                 "activeDeadlineSeconds": self.timeout_seconds,
                 "ttlSecondsAfterFinished": self.ttl_seconds_after_finished,
-                "template": {
-                    "spec": {
-                        "restartPolicy": "Never",
-                        "automountServiceAccountToken": False,
-                        "securityContext": {
-                            "runAsNonRoot": True,
-                            "seccompProfile": {"type": "RuntimeDefault"},
-                        },
-                        "containers": [
-                            {
-                                "name": "verifier",
-                                "image": image,
-                                "command": ["sh", "-lc", combined_cmd],
-                                "workingDir": "/workspace",
-                                "securityContext": {
-                                    "allowPrivilegeEscalation": False,
-                                    "capabilities": {"drop": ["ALL"]},
-                                },
-                                "resources": {
-                                    "limits": {
-                                        "cpu": self.cpu_limit,
-                                        "memory": self.memory_limit,
-                                    },
-                                    "requests": {
-                                        "cpu": "250m",
-                                        "memory": "512Mi",
-                                    },
-                                },
-                            }
-                        ],
-                    }
-                },
+                "template": {"spec": pod_spec},
             },
         }
 

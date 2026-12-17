@@ -28,6 +28,8 @@ class DockerSandbox:
         pids_limit: int = 256,
         sync_lockfiles: bool = False,
         run_rescan: bool = False,
+        ca_cert_path: Path | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.policy_guard = policy_guard or PatchPolicyGuard()
         self.timeout_seconds = timeout_seconds
@@ -36,6 +38,8 @@ class DockerSandbox:
         self.pids_limit = pids_limit
         self.sync_lockfiles = sync_lockfiles
         self.run_rescan = run_rescan
+        self.ca_cert_path = ca_cert_path
+        self.extra_env = dict(extra_env or {})
 
     def verify(
         self,
@@ -122,13 +126,13 @@ class DockerSandbox:
                 duration_seconds=round(time.monotonic() - start, 2),
             )
 
-    def _run_in_container(
+    def build_docker_cmd(
         self,
         image: str,
         mount_dir: Path,
         command: str,
         network_mode: str,
-    ) -> tuple[bool, str]:
+    ) -> list[str]:
         docker_cmd = [
             "docker",
             "run",
@@ -141,13 +145,38 @@ class DockerSandbox:
             f"--network={network_mode}",
             "-v",
             f"{mount_dir.resolve()}:/workspace",
-            "-w",
-            "/workspace",
-            image,
-            "sh",
-            "-lc",
-            command,
         ]
+        env_vars = dict(self.extra_env)
+        if self.ca_cert_path is not None:
+            ca_target = "/etc/ssl/certs/openremedy-custom-ca.crt"
+            docker_cmd.extend(["-v", f"{self.ca_cert_path.resolve()}:{ca_target}:ro"])
+            env_vars.setdefault("SSL_CERT_FILE", ca_target)
+            env_vars.setdefault("REQUESTS_CA_BUNDLE", ca_target)
+            env_vars.setdefault("NODE_EXTRA_CA_CERTS", ca_target)
+
+        for key, val in sorted(env_vars.items()):
+            docker_cmd.extend(["-e", f"{key}={val}"])
+
+        docker_cmd.extend(
+            [
+                "-w",
+                "/workspace",
+                image,
+                "sh",
+                "-lc",
+                command,
+            ]
+        )
+        return docker_cmd
+
+    def _run_in_container(
+        self,
+        image: str,
+        mount_dir: Path,
+        command: str,
+        network_mode: str,
+    ) -> tuple[bool, str]:
+        docker_cmd = self.build_docker_cmd(image, mount_dir, command, network_mode)
         try:
             proc = subprocess.run(
                 docker_cmd,

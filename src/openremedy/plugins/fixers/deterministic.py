@@ -55,26 +55,75 @@ class DeterministicBumpFixer:
         for (manifest, pkg), (old_ver, new_ver) in upgrades.items():
             by_file.setdefault(manifest, []).append((pkg, old_ver, new_ver))
 
+        # Track modified file contents across child/parent manifests
+        file_originals: dict[str, str] = {}
+        file_updated: dict[str, str] = {}
+
+        def _get_content(rel_path: str) -> str | None:
+            rel_posix = Path(rel_path).as_posix()
+            if rel_posix in file_updated:
+                return file_updated[rel_posix]
+            fp = workspace_dir / rel_posix
+            if not fp.exists():
+                return None
+            text = fp.read_text(encoding="utf-8")
+            file_originals[rel_posix] = text
+            file_updated[rel_posix] = text
+            return text
+
         for rel_manifest, pkg_updates in by_file.items():
-            full_path = workspace_dir / rel_manifest
-            if not full_path.exists():
+            rel_posix = Path(rel_manifest).as_posix()
+            content = _get_content(rel_posix)
+            if content is None:
                 continue
-            original = full_path.read_text(encoding="utf-8")
-            updated = original
 
-            lower_name = full_path.name.lower()
+            lower_name = Path(rel_posix).name.lower()
             for pkg, old_ver, new_ver in pkg_updates:
+                current = file_updated[rel_posix]
                 if lower_name == "requirements.txt" or lower_name.endswith(".txt"):
-                    updated = _bump_requirements_txt(updated, pkg, new_ver)
+                    file_updated[rel_posix] = _bump_requirements_txt(current, pkg, new_ver)
+                elif lower_name == "pyproject.toml":
+                    file_updated[rel_posix] = _bump_pyproject_toml(current, pkg, new_ver)
                 elif lower_name == "package.json":
-                    updated = _bump_package_json(updated, pkg, new_ver)
+                    updated_child, applied_direct = _bump_package_json_direct(current, pkg, new_ver)
+                    if applied_direct:
+                        file_updated[rel_posix] = updated_child
+                    else:
+                        # Transitive dep: prefer workspace root package.json overrides/pnpm.overrides
+                        root_rel = _find_node_workspace_root(workspace_dir, rel_posix)
+                        target_rel = root_rel or rel_posix
+                        target_content = _get_content(target_rel)
+                        if target_content is not None:
+                            use_pnpm = (workspace_dir / "pnpm-workspace.yaml").exists()
+                            file_updated[target_rel] = _add_package_json_override(
+                                target_content, pkg, new_ver, use_pnpm=use_pnpm
+                            )
                 elif lower_name == "pom.xml":
-                    updated = _bump_pom_xml(updated, pkg, old_ver, new_ver)
+                    prop_name = _extract_pom_property_ref(current, pkg)
+                    if prop_name:
+                        # Update property in current pom or walk up parent pom.xml chain
+                        updated_here, hit_here = _bump_pom_property(current, prop_name, new_ver)
+                        if hit_here:
+                            file_updated[rel_posix] = updated_here
+                        else:
+                            parent_rel = _find_parent_pom(workspace_dir, rel_posix, current)
+                            parent_content = _get_content(parent_rel) if parent_rel else None
+                            if parent_rel and parent_content is not None:
+                                updated_parent, hit_parent = _bump_pom_property(
+                                    parent_content, prop_name, new_ver
+                                )
+                                if hit_parent:
+                                    file_updated[parent_rel] = updated_parent
+                                    continue
+                            file_updated[rel_posix] = _bump_pom_xml(current, pkg, old_ver, new_ver)
+                    else:
+                        file_updated[rel_posix] = _bump_pom_xml(current, pkg, old_ver, new_ver)
                 elif lower_name == "go.mod":
-                    updated = _bump_go_mod(updated, pkg, new_ver)
+                    file_updated[rel_posix] = _bump_go_mod(current, pkg, new_ver)
 
+        for rel_posix, original in file_originals.items():
+            updated = file_updated[rel_posix]
             if updated != original:
-                rel_posix = Path(rel_manifest).as_posix()
                 edits.append(
                     FileEdit(
                         file_path=rel_posix,
@@ -128,11 +177,33 @@ def _bump_requirements_txt(content: str, package: str, fixed_version: str) -> st
     return f"{content}{sep}{package}>={fixed_version}\n"
 
 
-def _bump_package_json(content: str, package: str, fixed_version: str) -> str:
+def _bump_pyproject_toml(content: str, package: str, fixed_version: str) -> str:
+    """Bump a PEP 621 or Poetry dependency pin inside pyproject.toml."""
+    # Match quoted PEP 508 entries like "requests>=2.28.0" or 'urllib3==1.26.5'
+    pep_pattern = re.compile(
+        rf"""(["']\s*{re.escape(package)}(?:\[[^\]]+\])?\s*)(==|>=|~=|<=)([^"'\s,;]+)(["',;\s])""",
+        flags=re.IGNORECASE,
+    )
+    updated, count = pep_pattern.subn(rf"\g<1>\g<2>{fixed_version}\g<4>", content)
+    if count > 0:
+        return updated
+
+    # Match Poetry table entries like `requests = "^2.28.0"`
+    poetry_pattern = re.compile(
+        rf"""^(\s*{re.escape(package)}\s*=\s*["'][\^~>=<]*)([^"']+)(["'])""",
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    updated, p_count = poetry_pattern.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if p_count > 0:
+        return updated
+    return content
+
+
+def _bump_package_json_direct(content: str, package: str, fixed_version: str) -> tuple[str, bool]:
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
-        return content
+        return content, False
 
     changed = False
     for section in ("dependencies", "devDependencies", "optionalDependencies"):
@@ -143,15 +214,91 @@ def _bump_package_json(content: str, package: str, fixed_version: str) -> str:
             changed = True
 
     if not changed:
-        # Transitive vulnerability: add npm `overrides` resolution pin
+        return content, False
+    return json.dumps(data, indent=2) + "\n", True
+
+
+def _add_package_json_override(
+    content: str,
+    package: str,
+    fixed_version: str,
+    use_pnpm: bool = False,
+) -> str:
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+
+    if use_pnpm or isinstance(data.get("pnpm"), dict):
+        pnpm_cfg = data.setdefault("pnpm", {})
+        if isinstance(pnpm_cfg, dict):
+            overrides = pnpm_cfg.setdefault("overrides", {})
+            if isinstance(overrides, dict):
+                overrides[package] = fixed_version
+    else:
         overrides = data.setdefault("overrides", {})
         if isinstance(overrides, dict):
             overrides[package] = fixed_version
-            changed = True
-
-    if not changed:
-        return content
     return json.dumps(data, indent=2) + "\n"
+
+
+def _find_node_workspace_root(workspace_dir: Path, rel_manifest: str) -> str | None:
+    """Walk upward from a child package.json to locate a monorepo workspace root package.json."""
+    cur = Path(rel_manifest).parent
+    while str(cur) not in ("", "."):
+        cur = cur.parent
+        candidate = workspace_dir / cur / "package.json"
+        if candidate.exists():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if "workspaces" in data or (workspace_dir / cur / "pnpm-workspace.yaml").exists():
+                return (cur / "package.json").as_posix().lstrip("./")
+    return None
+
+
+def _bump_package_json(content: str, package: str, fixed_version: str) -> str:
+    updated, changed = _bump_package_json_direct(content, package, fixed_version)
+    if changed:
+        return updated
+    return _add_package_json_override(content, package, fixed_version)
+
+
+def _extract_pom_property_ref(content: str, package: str) -> str | None:
+    artifact_id = package.split(":")[-1]
+    pattern = re.compile(
+        rf"<artifactId>\s*{re.escape(artifact_id)}\s*</artifactId>\s*<version>\s*\$\{{([^}}]+)\}}\s*</version>",
+        flags=re.DOTALL,
+    )
+    match = pattern.search(content)
+    return match.group(1).strip() if match else None
+
+
+def _bump_pom_property(content: str, prop_name: str, fixed_version: str) -> tuple[str, bool]:
+    pattern = re.compile(
+        rf"(<{re.escape(prop_name)}>\s*)([^<\s]+)(\s*</{re.escape(prop_name)}>)",
+    )
+    updated, count = pattern.subn(rf"\g<1>{fixed_version}\g<3>", content, count=1)
+    return updated, count > 0
+
+
+def _find_parent_pom(workspace_dir: Path, rel_manifest: str, content: str) -> str | None:
+    parent_match = re.search(
+        r"<parent>.*?<relativePath>\s*([^<\s]+)\s*</relativePath>.*?</parent>",
+        content,
+        flags=re.DOTALL,
+    )
+    rel_parent = parent_match.group(1) if parent_match else "../pom.xml"
+    candidate = (workspace_dir / rel_manifest).parent.joinpath(rel_parent).resolve()
+    ws_resolved = workspace_dir.resolve()
+    try:
+        rel_resolved = candidate.relative_to(ws_resolved)
+    except ValueError:
+        return None
+    if candidate.is_file():
+        return rel_resolved.as_posix()
+    return None
 
 
 def _bump_pom_xml(
