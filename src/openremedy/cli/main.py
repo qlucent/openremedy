@@ -36,6 +36,7 @@ from openremedy.plugins.scanners.trivy import TrivyScanner
 from openremedy.plugins.scm.github import GitHubSCM
 from openremedy.plugins.scm.gitlab import GitLabSCM
 from openremedy.plugins.scm.local_git import LocalGitSCM
+from openremedy.telemetry.feedback import sync_pr_feedback
 from openremedy.telemetry.memory import FixMemoryStore
 from openremedy.telemetry.trajectory import TrajectoryStore
 
@@ -275,6 +276,24 @@ def remediate(
 
     if fail_on_error and any(o.status == "failed" for o in outcomes):
         raise typer.Exit(code=2)
+
+
+@app.command("sync-feedback")
+def sync_feedback_cmd(
+    trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
+    memory_file: Path | None = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
+) -> None:
+    """Sync GitHub/GHE & GitLab PR/MR merge outcomes and human edits back into telemetry & Fix-Memory."""
+    store = TrajectoryStore(trajectory_file)
+    mem = FixMemoryStore(memory_file) if memory_file else None
+    summary = sync_pr_feedback(store, fix_memory=mem)
+    console.print(
+        f"[green]Checked {summary.checked} PR(s): "
+        f"{summary.merged_as_is} merged_as_is, "
+        f"{summary.merged_with_edits} merged_with_edits, "
+        f"{summary.closed_rejected} closed_rejected, "
+        f"{summary.promoted_to_memory} promoted to Fix-Memory.[/green]"
+    )
 
 
 @app.command("export-dataset")

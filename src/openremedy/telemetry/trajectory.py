@@ -22,6 +22,12 @@ class TrajectoryStore:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(sanitized.model_dump_json() + "\n")
 
+    def rewrite_all(self, records: list[TrajectoryRecord]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("w", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(self._sanitize(rec).model_dump_json() + "\n")
+
     def _sanitize(self, rec: TrajectoryRecord) -> TrajectoryRecord:
         r = self.redactor
         sanitized_steps = [
@@ -91,6 +97,29 @@ class TrajectoryStore:
         count = 0
         with output_path.open("w", encoding="utf-8") as fh:
             for unit_id, runs in by_unit.items():
+                # 1. Human-edited merged PRs directly form high-signal DPO pairs
+                human_edited = [
+                    r for r in runs
+                    if r.pr_outcome == "merged_with_edits"
+                    and r.final_merged_diff
+                    and r.candidate_diff
+                    and r.final_merged_diff.strip() != r.candidate_diff.strip()
+                ]
+                for rec in human_edited:
+                    pair = {
+                        "fix_unit_id": unit_id,
+                        "domain": rec.domain.value,
+                        "ecosystem": rec.ecosystem,
+                        "chosen": rec.final_merged_diff,
+                        "rejected": rec.candidate_diff,
+                        "rejected_reasons": rec.review_comments or ["human_edited_pr"],
+                    }
+                    fh.write(json.dumps(pair) + "\n")
+                    count += 1
+                if human_edited:
+                    continue
+
+                # 2. Automated retry failure vs. verified pass
                 chosen = [
                     r for r in runs
                     if r.build_passed and r.tests_passed and r.policy_guard_passed and r.candidate_diff

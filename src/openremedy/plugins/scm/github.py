@@ -24,6 +24,7 @@ class GitHubSCM:
         token: str | None = None,
         api_base_url: str | None = None,
         base_branch: str = "main",
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.repo = repo  # "owner/name"
         self.token = token or os.getenv("GITHUB_TOKEN") or os.getenv("OPENREMEDY_GH_TOKEN") or ""
@@ -34,6 +35,7 @@ class GitHubSCM:
             or "https://api.github.com"
         ).rstrip("/")
         self.base_branch = base_branch
+        self._transport = transport
 
     def create_or_update_pr(
         self,
@@ -81,7 +83,7 @@ class GitHubSCM:
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
         }
-        with httpx.Client(timeout=30.0) as client:
+        with httpx.Client(timeout=30.0, transport=self._transport) as client:
             pr_resp = client.get(f"{self.api_base_url}/repos/{self.repo}/pulls/{pr_number}", headers=headers)
             pr_resp.raise_for_status()
             pr_data = pr_resp.json()
@@ -93,9 +95,22 @@ class GitHubSCM:
             comments_resp.raise_for_status()
             comments = [c.get("body", "") for c in comments_resp.json()]
 
+            final_diff: str | None = None
+            if pr_data.get("merged"):
+                diff_resp = client.get(
+                    f"{self.api_base_url}/repos/{self.repo}/pulls/{pr_number}",
+                    headers={
+                        "Authorization": f"Bearer {self.token}",
+                        "Accept": "application/vnd.github.v3.diff",
+                    },
+                )
+                if diff_resp.status_code == 200:
+                    final_diff = diff_resp.text
+
         return {
             "state": pr_data.get("state"),
             "merged": bool(pr_data.get("merged")),
+            "final_diff": final_diff,
             "review_comments": comments,
         }
 
