@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,12 @@ class GitHubSCM:
         token: str | None = None,
         api_base_url: str | None = None,
         base_branch: str = "main",
+        token_provider: Callable[[], str] | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.repo = repo  # "owner/name"
-        self.token = token or os.getenv("GITHUB_TOKEN") or os.getenv("OPENREMEDY_GH_TOKEN") or ""
+        self._static_token = token or os.getenv("GITHUB_TOKEN") or os.getenv("OPENREMEDY_GH_TOKEN") or ""
+        self._token_provider = token_provider
         # For GitHub Enterprise Server: https://ghe.example.com/api/v3
         self.api_base_url = (
             api_base_url
@@ -36,6 +39,12 @@ class GitHubSCM:
         ).rstrip("/")
         self.base_branch = base_branch
         self._transport = transport
+
+    @property
+    def token(self) -> str:
+        if self._token_provider is not None:
+            return self._token_provider()
+        return self._static_token
 
     def create_or_update_pr(
         self,
