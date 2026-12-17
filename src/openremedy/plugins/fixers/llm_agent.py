@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from openremedy.core.models import FileEdit, FixUnit, PatchProposal
+from openremedy.core.redactor import SecretRedactor
 from openremedy.plugins.base import LLMPlugin
 from openremedy.plugins.fixers.deterministic import make_unified_diff
 from openremedy.telemetry.memory import FixMemoryStore
@@ -17,8 +18,9 @@ Your job is to fix the reported security vulnerability cleanly with minimal, idi
 HARD RULES (enforced by automated policy guard):
 1. NEVER suppress, silence, or ignore the scanner (# nosec, // lgtm, nosemgrep, @SuppressWarnings, .trivyignore, etc.).
 2. NEVER delete, skip, or weaken existing unit tests.
-3. Keep changes minimal and strictly scoped to fixing the vulnerability (and adding a regression test if appropriate).
-4. Respond ONLY with a valid JSON object matching this schema:
+3. NEVER hardcode secrets or write [REDACTED:...] placeholders into source code.
+4. Keep changes minimal and strictly scoped to fixing the vulnerability (and adding a regression test if appropriate).
+5. Respond ONLY with a valid JSON object matching this schema:
 {
   "summary": "Short PR title",
   "rationale": "Brief explanation of root cause and security fix",
@@ -42,10 +44,12 @@ class LLMAgentFixer:
         llm: LLMPlugin,
         model: str | None = None,
         fix_memory: FixMemoryStore | None = None,
+        redactor: SecretRedactor | None = None,
     ) -> None:
         self.llm = llm
         self.model = model
         self.fix_memory = fix_memory
+        self.redactor = redactor or SecretRedactor(redact_pii=True)
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
         # LLM agent edits source/manifest/Dockerfile files; skip binary-only image units without files
@@ -58,11 +62,18 @@ class LLMAgentFixer:
         feedback: str | None = None,
     ) -> PatchProposal | None:
         file_contexts = _load_target_files(workspace_dir, fix_unit.target_files)
+        redacted_contexts = {
+            path: self.redactor.redact(content).redacted_text
+            for path, content in file_contexts.items()
+        }
         memory_block = ""
         if self.fix_memory is not None:
             refs = self.fix_memory.search_for_unit(fix_unit, top_k=3)
-            memory_block = FixMemoryStore.format_for_prompt(refs)
-        user_prompt = _build_user_prompt(fix_unit, file_contexts, feedback, memory_block=memory_block)
+            memory_block = self.redactor.redact(FixMemoryStore.format_for_prompt(refs)).redacted_text
+        safe_feedback = self.redactor.redact(feedback).redacted_text if feedback else None
+        user_prompt = self.redactor.redact(
+            _build_user_prompt(fix_unit, redacted_contexts, safe_feedback, memory_block=memory_block)
+        ).redacted_text
 
         try:
             raw_response = self.llm.chat(

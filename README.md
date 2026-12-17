@@ -91,7 +91,8 @@ flowchart TD
   - `llm_agent`: OpenAI-compatible coding agent (works with local **Ollama**, **vLLM**, **SGLang**, or cloud APIs) with resilient `<think>`-block stripping and JSON-mode support.
 - **Fix-Memory RAG (`openremedy memory`):** Persists verified patches and injects top-K matching reference diffs (ranked by rule ID, CWE, ecosystem, and code pattern) into future LLM prompts with zero GPU fine-tuning required.
 - **Reproducible Benchmark Evaluator (`openremedy eval`):** 11 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, **Docker**, **Terraform**, and **Kubernetes** (SCA + SAST + Container + IaC).
-- **Anti-Cheat Diff Policy Guard:** Deterministically blocks scanner suppressions (`# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`), deleted test assertions, CI file edits, and oversized diffs.
+- **Anti-Cheat & Secret-Leak Policy Guard:** Deterministically blocks scanner suppressions (`# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`), deleted test assertions, CI file edits, hardcoded secrets, `[REDACTED:...]` corruption, and oversized diffs.
+- **Pre-LLM & Telemetry Secret/PII Redaction Gate:** Automatically scrubs AWS/GitHub/GitLab/Slack/GCP keys, PEM private keys, JWTs, DB URL passwords, inline secrets, and PII before prompts reach any LLM or logs enter `TrajectoryStore` / `FixMemoryStore`.
 - **GitHub, GitHub Enterprise (GHE) & GitLab Native:** Opens rich PRs / Merge Requests with CVE tables, verification evidence, and rollback notes—never auto-merges.
 - **Fine-Tuning Ready Trajectory Logger:** Records every run's steps, diffs, CI/scanner outcomes, and PR feedback in JSONL with built-in **SFT** and **DPO** dataset exporters.
 

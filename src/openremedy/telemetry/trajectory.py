@@ -6,18 +6,46 @@ import json
 from pathlib import Path
 
 from openremedy.core.models import TrajectoryRecord
+from openremedy.core.redactor import SecretRedactor
 
 
 class TrajectoryStore:
-    """Appends structured remediation trajectories to JSONL and exports training datasets."""
+    """Appends redacted remediation trajectories to JSONL and exports training datasets."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, redactor: SecretRedactor | None = None) -> None:
         self.path = path
+        self.redactor = redactor or SecretRedactor(redact_pii=True)
 
     def record(self, trajectory: TrajectoryRecord) -> None:
+        sanitized = self._sanitize(trajectory)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(trajectory.model_dump_json() + "\n")
+            fh.write(sanitized.model_dump_json() + "\n")
+
+    def _sanitize(self, rec: TrajectoryRecord) -> TrajectoryRecord:
+        r = self.redactor
+        sanitized_steps = [
+            step.model_copy(
+                update={
+                    "input_summary": r.redact(step.input_summary).redacted_text,
+                    "output_summary": r.redact(step.output_summary).redacted_text,
+                }
+            )
+            for step in rec.steps
+        ]
+        return rec.model_copy(
+            update={
+                "steps": sanitized_steps,
+                "candidate_diff": r.redact(rec.candidate_diff).redacted_text,
+                "final_merged_diff": (
+                    r.redact(rec.final_merged_diff).redacted_text
+                    if rec.final_merged_diff is not None
+                    else None
+                ),
+                "failure_reasons": [r.redact(item).redacted_text for item in rec.failure_reasons],
+                "review_comments": [r.redact(item).redacted_text for item in rec.review_comments],
+            }
+        )
 
     def load_all(self) -> list[TrajectoryRecord]:
         if not self.path.exists():

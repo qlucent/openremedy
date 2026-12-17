@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from openremedy.core.models import Domain, FixUnit, PatchProposal
+from openremedy.core.redactor import SecretRedactor
 from openremedy.telemetry.trajectory import TrajectoryStore
 
 _TOKEN_RE = re.compile(r"[a-z0-9_/-]{3,}")
@@ -36,8 +37,9 @@ class FixMemoryEntry(BaseModel):
 class FixMemoryStore:
     """Stores verified fixes in JSONL and retrieves top-K relevant examples for LLM prompting."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, redactor: SecretRedactor | None = None) -> None:
         self.path = path
+        self.redactor = redactor or SecretRedactor(redact_pii=True)
 
     def load_all(self) -> list[FixMemoryEntry]:
         if not self.path.exists():
@@ -49,13 +51,20 @@ class FixMemoryStore:
         return entries
 
     def add(self, entry: FixMemoryEntry) -> bool:
-        """Append a verified fix entry if its content hash is not already present."""
+        """Append a redacted verified fix entry if its content hash is not already present."""
+        sanitized = entry.model_copy(
+            update={
+                "summary": self.redactor.redact(entry.summary).redacted_text,
+                "rationale": self.redactor.redact(entry.rationale).redacted_text,
+                "accepted_diff": self.redactor.redact(entry.accepted_diff).redacted_text,
+            }
+        )
         existing_ids = {e.id for e in self.load_all()}
-        if entry.id in existing_ids:
+        if sanitized.id in existing_ids:
             return False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(entry.model_dump_json() + "\n")
+            fh.write(sanitized.model_dump_json() + "\n")
         return True
 
     def record_verified_patch(

@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from openremedy.core.models import FixUnit, PolicyCheckResult
+from openremedy.core.redactor import SecretRedactor
 
 # Patterns that indicate an agent tried to suppress a scanner instead of fixing the vulnerability
 DEFAULT_FORBIDDEN_ADDED_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -46,16 +47,18 @@ class PolicyConfig:
     max_changed_files: int = 10
     max_open_prs_per_repo: int = 3
     block_test_assertion_deletions: bool = True
+    block_hardcoded_secrets: bool = True
     forbidden_added_patterns: tuple[tuple[str, str], ...] = DEFAULT_FORBIDDEN_ADDED_PATTERNS
     forbidden_files: tuple[str, ...] = DEFAULT_FORBIDDEN_FILES
     allowed_file_prefixes: list[str] = field(default_factory=list)
 
 
 class PatchPolicyGuard:
-    """Deterministic anti-cheat and blast-radius validator run before every PR."""
+    """Deterministic anti-cheat, secret-leak, and blast-radius validator run before every PR."""
 
     def __init__(self, config: PolicyConfig | None = None) -> None:
         self.config = config or PolicyConfig()
+        self._secret_scanner = SecretRedactor(redact_pii=False)
 
     def evaluate_diff(self, diff_text: str, fix_unit: FixUnit | None = None) -> PolicyCheckResult:
         violations: list[str] = []
@@ -87,6 +90,15 @@ class PatchPolicyGuard:
                 for pattern, reason in self.config.forbidden_added_patterns:
                     if re.search(pattern, added_body, flags=re.IGNORECASE):
                         violations.append(f"{reason} in {current_file or 'patch'}")
+                if "[REDACTED:" in added_body:
+                    violations.append(
+                        f"Patch introduces a redaction placeholder literal ([REDACTED:...]) in {current_file or 'patch'}"
+                    )
+                if self.config.block_hardcoded_secrets:
+                    for secret in self._secret_scanner.scan(added_body):
+                        violations.append(
+                            f"Patch introduces hardcoded secret ({secret.kind}) in {current_file or 'patch'}"
+                        )
 
             elif raw_line.startswith("-") and not raw_line.startswith("---"):
                 removed_lines += 1
