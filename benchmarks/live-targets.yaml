@@ -23,19 +23,19 @@ targets:
     repo_url: https://github.com/adeyosemanputra/pygoat.git
     ref: master
     scanners: [trivy]
-    max_prs: 30
+    max_prs: 100
     description: "Real Python/Django vulnerable dependencies"
 
   - name: dvna
     repo_url: https://github.com/appsecco/dvna.git
     ref: master
     scanners: [trivy]
-    max_prs: 30
+    max_prs: 50
     description: "Real Node.js Express vulnerable npm packages"
 
   - name: webgoat
     repo_url: https://github.com/WebGoat/WebGoat.git
     ref: main
     scanners: [trivy]
-    max_prs: 30
+    max_prs: 100
     description: "Real Java/Maven dependency vulnerabilities"
