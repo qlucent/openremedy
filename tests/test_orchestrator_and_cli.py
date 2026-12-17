@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from openremedy.cli.main import app
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
 from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
-from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
+from openremedy.plugins.fixers.llm_agent import LLMAgentFixer, _extract_json_payload
 from openremedy.plugins.sandboxes.local import LocalSandbox
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
@@ -148,3 +148,12 @@ def test_cli_plan_and_detect_commands() -> None:
     assert "OpenRemedy Plan" in res_plan.stdout
     assert "llm_agent" in res_plan.stdout
     assert "deterministic_bump" in res_plan.stdout
+
+
+def test_extract_json_payload_handles_think_blocks_and_prose() -> None:
+    raw = (
+        "<think>Analyzing CWE-89 SQL injection...</think>\n"
+        'Here is the fix:\n{"summary": "Fix SQLi", "edits": []}\nThanks!'
+    )
+    parsed = _extract_json_payload(raw)
+    assert parsed == {"summary": "Fix SQLi", "edits": []}

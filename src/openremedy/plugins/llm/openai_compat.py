@@ -16,7 +16,9 @@ class OpenAICompatLLM:
         base_url: str | None = None,
         api_key: str | None = None,
         default_model: str | None = None,
-        timeout_seconds: float = 120.0,
+        timeout_seconds: float = 180.0,
+        reasoning_effort: str | None = None,
+        json_mode: bool = True,
     ) -> None:
         self.base_url = (
             base_url
@@ -35,6 +37,8 @@ class OpenAICompatLLM:
             or "Qwen/Qwen3-Coder-30B-A3B-Instruct"
         )
         self.timeout_seconds = timeout_seconds
+        self.reasoning_effort = reasoning_effort or os.getenv("OPENREMEDY_LLM_REASONING_EFFORT")
+        self.json_mode = json_mode
 
     def chat(
         self,
@@ -43,11 +47,16 @@ class OpenAICompatLLM:
         temperature: float = 0.0,
     ) -> str:
         chosen_model = model or self.default_model
-        payload = {
+        payload: dict[str, Any] = {
             "model": chosen_model,
             "messages": messages,
             "temperature": temperature,
         }
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        if self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -58,6 +67,15 @@ class OpenAICompatLLM:
                 headers=headers,
                 json=payload,
             )
+            # Fall back gracefully if an OpenAI-compatible server rejects response_format/reasoning_effort
+            if resp.status_code in {400, 422} and (self.json_mode or self.reasoning_effort):
+                payload.pop("response_format", None)
+                payload.pop("reasoning_effort", None)
+                resp = client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
             resp.raise_for_status()
             data = resp.json()
-        return str(data["choices"][0]["message"]["content"])
+        return str(data["choices"][0]["message"].get("content") or "")

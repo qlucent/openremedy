@@ -64,14 +64,17 @@ class LLMAgentFixer:
             memory_block = FixMemoryStore.format_for_prompt(refs)
         user_prompt = _build_user_prompt(fix_unit, file_contexts, feedback, memory_block=memory_block)
 
-        raw_response = self.llm.chat(
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            model=self.model,
-            temperature=0.0,
-        )
+        try:
+            raw_response = self.llm.chat(
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=self.model,
+                temperature=0.0,
+            )
+        except Exception:
+            return None
         parsed = _extract_json_payload(raw_response)
         if not parsed:
             return None
@@ -167,12 +170,29 @@ def _build_user_prompt(
 
 
 def _extract_json_payload(text: str) -> dict | None:
-    stripped = text.strip()
-    # Strip optional markdown code fences
-    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", stripped, flags=re.DOTALL)
-    candidate = fence_match.group(1) if fence_match else stripped
+    # Strip <think>...</think> reasoning blocks emitted by local reasoning models
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    if not cleaned:
+        return None
+
+    # 1. Try optional markdown code fence
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
+    candidate = fence_match.group(1) if fence_match else cleaned
     try:
         parsed = json.loads(candidate)
-        return parsed if isinstance(parsed, dict) else None
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
-        return None
+        pass
+
+    # 2. Fallback: extract first valid JSON object from surrounding prose
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(cleaned):
+        if ch == "{":
+            try:
+                obj, _ = decoder.raw_decode(cleaned[idx:])
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+    return None

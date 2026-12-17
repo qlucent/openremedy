@@ -129,6 +129,8 @@ def remediate(
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
     llm_model: str | None = typer.Option(None, "--llm-model", help="Model name"),
+    llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort", help="none | low | medium | high"),
+    llm_timeout: float = typer.Option(180.0, "--llm-timeout", help="LLM HTTP timeout in seconds"),
     github_repo: str | None = typer.Option(None, "--github-repo", help="GitHub owner/repo for PR creation"),
     github_api_url: str | None = typer.Option(None, "--github-api-url", help="GitHub or GHE /api/v3 URL"),
     gitlab_project: str | None = typer.Option(None, "--gitlab-project", help="GitLab group/repo for MR creation"),
@@ -159,7 +161,12 @@ def remediate(
         "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
     }
     if enable_llm:
-        llm = OpenAICompatLLM(base_url=llm_base_url, default_model=llm_model)
+        llm = OpenAICompatLLM(
+            base_url=llm_base_url,
+            default_model=llm_model,
+            timeout_seconds=llm_timeout,
+            reasoning_effort=llm_reasoning_effort,
+        )
         fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model, fix_memory=fix_memory)
 
     verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
@@ -218,8 +225,11 @@ def eval_benchmarks(
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Evaluate an OpenAI-compatible LLM fixer"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
     llm_model: str | None = typer.Option(None, "--llm-model", help="Model name to evaluate"),
+    llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort", help="none | low | medium | high"),
+    llm_timeout: float = typer.Option(180.0, "--llm-timeout", help="LLM HTTP timeout in seconds"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
     json_out: Path | None = typer.Option(None, "--json-out", help="Optional path to write JSON scorecard"),
+    trajectory_file: Path | None = typer.Option(None, "--trajectory-file", help="Optional JSONL trajectory log"),
 ) -> None:
     """Run the multi-language vulnerability remediation benchmark suite and print a pass-rate scorecard."""
     fixers = {
@@ -229,7 +239,12 @@ def eval_benchmarks(
         "copacetic": CopaceticFixer(),
     }
     if enable_llm:
-        llm = OpenAICompatLLM(base_url=llm_base_url, default_model=llm_model)
+        llm = OpenAICompatLLM(
+            base_url=llm_base_url,
+            default_model=llm_model,
+            timeout_seconds=llm_timeout,
+            reasoning_effort=llm_reasoning_effort,
+        )
         fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
 
     verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
@@ -239,6 +254,7 @@ def eval_benchmarks(
         sandbox=verifier,
         min_severity=min_severity,
         model_name=llm_model if enable_llm else "deterministic-only",
+        trajectory_file=trajectory_file,
     )
 
     table = Table(title=f"OpenRemedy Eval Scorecard ({report.model_name})")
