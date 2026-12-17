@@ -78,23 +78,23 @@ flowchart TD
 
 ---
 
-## Key Features (`v0.1`)
+## Key Features (`v0.4`)
 
 - **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, **Anchore Grype JSON**, and **Checkov JSON** (Terraform & Kubernetes IaC).
 - **Smart Deduplication, VEX & Reachability Prioritization:** Collapses duplicate alerts, suppresses `not_affected` / `fixed` CVEs via **OpenVEX** and **CycloneDX VEX** (`--vex`) with full audit trails, weights static reachability (`--skip-unreachable`), and groups N findings into **1 clean PR per FixUnit**.
-- **Deterministic-First Routing:**
-  - `deterministic_bump`: Zero-LLM manifest version upgrades (`requirements.txt`, `package.json`, `pom.xml`, `go.mod`).
-  - `dockerfile_fix`: Zero-LLM Dockerfile security hardening (`DS002` non-root `USER`, `DS005` `ADD` -> `COPY`).
-  - `iac_fix`: Zero-LLM Terraform & Kubernetes IaC hardening (S3 public ACLs, public access blocks, EBS encryption, K8s `privileged`/`allowPrivilegeEscalation`/`runAsNonRoot`/`readOnlyRootFilesystem`).
-  - `renovate`: Self-hosted Renovate adapter for SCA & Dockerfile base-image updates.
-  - `copacetic`: Project Copacetic (`copa`) adapter for Trivy-driven container OS layer patching.
-  - `llm_agent`: OpenAI-compatible coding agent (works with local **Ollama**, **vLLM**, **SGLang**, or cloud APIs) with resilient `<think>`-block stripping and JSON-mode support.
-- **Fix-Memory RAG (`openremedy memory`):** Persists verified patches and injects top-K matching reference diffs (ranked by rule ID, CWE, ecosystem, and code pattern) into future LLM prompts with zero GPU fine-tuning required.
-- **Reproducible Benchmark Evaluator (`openremedy eval`):** 11 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, **Docker**, **Terraform**, and **Kubernetes** (SCA + SAST + Container + IaC).
-- **Anti-Cheat & Secret-Leak Policy Guard:** Deterministically blocks scanner suppressions (`# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`), deleted test assertions, CI file edits, hardcoded secrets, `[REDACTED:...]` corruption, and oversized diffs.
+- **Policy-as-Code (`openremedy.yaml`), Semver Rules & `CODEOWNERS`:** Declarative severity floors, PR caps, blocked path globs, automatic Draft PRs on breaking major bumps, and automatic `CODEOWNERS` reviewer resolution.
+- **Deterministic-First & AST Codemod Fixer Chain:**
+  - `deterministic_bump`: Zero-LLM manifest upgrades & transitive overrides (`overrides` in `package.json`, `<dependencyManagement>` in `pom.xml`, `go.mod`, `requirements.txt`) + lockfile sync hooks.
+  - `dockerfile_fix` & `iac_fix`: Zero-LLM Dockerfile (`DS002`, `DS005`), Terraform, and Kubernetes hardening.
+  - `semgrep_autofix` & `openrewrite`: Zero-hallucination deterministic AST/codemod SAST fixers.
+  - `renovate` & `copacetic`: Self-hosted Renovate and Project Copacetic (`copa`) container layer patching.
+  - `llm_agent`: Multi-turn repo-aware tool-calling agent (`list_files`, `read_file`, `grep_search`, targeted `replace_in_file`, `--agent-mode auto|tools|single`) backed by any OpenAI-compatible local (**Ollama**, **vLLM**, **SGLang**) or API model.
 - **Pre-LLM & Telemetry Secret/PII Redaction Gate:** Automatically scrubs AWS/GitHub/GitLab/Slack/GCP keys, PEM private keys, JWTs, DB URL passwords, inline secrets, and PII before prompts reach any LLM or logs enter `TrajectoryStore` / `FixMemoryStore`.
-- **GitHub, GitHub Enterprise (GHE) & GitLab Native:** Opens rich PRs / Merge Requests with CVE tables, verification evidence, and rollback notes—never auto-merges.
-- **Fine-Tuning Ready Trajectory Logger:** Records every run's steps, diffs, CI/scanner outcomes, and PR feedback in JSONL with built-in **SFT** and **DPO** dataset exporters.
+- **Anti-Cheat, Regression Delta & In-toto Proof-of-Closure:** Blocks scanner suppressions, deleted test assertions, hardcoded secrets, and new security regressions (`core/verifier.py`), and emits **in-toto Statement v1** JSON attestations (with optional HMAC-SHA256 signing).
+- **Drop-In CI/CD Pipeline Harness:** Ships with `Dockerfile`, reusable GitHub/GHE Action (`action.yml` + `.github/workflows/reusable-remediate.yml`), GitLab CI template (`ci/gitlab-remediate.yml`), and Markdown/JSON CI summaries (`--summary-out`, `--json-out`).
+- **Closed-Loop Learning & Fine-Tuning Ready:** `openremedy sync-feedback` captures human-edited merged PRs & review rejections from GitHub/GitLab into `FixMemoryStore` RAG and exports **SFT**, **DPO**, and **GRPO/RLVR** (`--format rlvr`) JSONL datasets.
+- **Reproducible Benchmark Evaluator (`openremedy eval` & `eval-compare`):** 11 multi-language vulnerable fixtures spanning **Java**, **Python**, **Node.js**, **Go**, **Docker**, **Terraform**, and **Kubernetes**.
+- **Security & Plugin Docs:** See [SECURITY.md](SECURITY.md) and [docs/plugin-authoring.md](docs/plugin-authoring.md).
 
 ---
 
