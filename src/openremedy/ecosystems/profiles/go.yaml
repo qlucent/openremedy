@@ -3,6 +3,7 @@ detectors:
   - file: go.mod
     tool: go
     image: golang:1.23-alpine
+    lockfile_sync_cmd: "go mod tidy"
     build_cmd: "go build ./..."
     test_cmd: "go test ./..."
 rescan_commands:

@@ -38,6 +38,7 @@ def detect_ecosystem(workspace_dir: Path) -> dict[str, Any]:
                     "name": profile["name"],
                     "tool": detector.get("tool", profile["name"]),
                     "image": detector.get("image"),
+                    "lockfile_sync_cmd": detector.get("lockfile_sync_cmd"),
                     "build_cmd": detector.get("build_cmd"),
                     "test_cmd": detector.get("test_cmd"),
                     "rescan_commands": profile.get("rescan_commands", {}),

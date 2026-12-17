@@ -120,7 +120,12 @@ def _bump_requirements_txt(content: str, package: str, fixed_version: str) -> st
         rf"^(\s*{re.escape(package)}\s*)(==|>=|~=)\s*([^\s;#]+)",
         flags=re.IGNORECASE | re.MULTILINE,
     )
-    return pattern.sub(rf"\g<1>\g<2>{fixed_version}", content)
+    updated, count = pattern.subn(rf"\g<1>\g<2>{fixed_version}", content)
+    if count > 0:
+        return updated
+    # Transitive dependency not directly listed: add minimum safe security pin
+    sep = "" if (not content or content.endswith("\n")) else "\n"
+    return f"{content}{sep}{package}>={fixed_version}\n"
 
 
 def _bump_package_json(content: str, package: str, fixed_version: str) -> str:
@@ -138,6 +143,13 @@ def _bump_package_json(content: str, package: str, fixed_version: str) -> str:
             changed = True
 
     if not changed:
+        # Transitive vulnerability: add npm `overrides` resolution pin
+        overrides = data.setdefault("overrides", {})
+        if isinstance(overrides, dict):
+            overrides[package] = fixed_version
+            changed = True
+
+    if not changed:
         return content
     return json.dumps(data, indent=2) + "\n"
 
@@ -146,7 +158,9 @@ def _bump_pom_xml(
     content: str, package: str, installed_version: str | None, fixed_version: str
 ) -> str:
     # Maven package from Trivy is typically "groupId:artifactId"
-    artifact_id = package.split(":")[-1]
+    parts = package.split(":")
+    group_id = parts[0] if len(parts) == 2 else ""
+    artifact_id = parts[-1]
     pattern = re.compile(
         rf"(<artifactId>\s*{re.escape(artifact_id)}\s*</artifactId>\s*<version>\s*)([^<\s]+)(\s*</version>)",
         flags=re.DOTALL,
@@ -160,7 +174,34 @@ def _bump_pom_xml(
             rf"(<\S*version\S*>\s*){re.escape(installed_version)}(\s*</\S*version\S*>)",
             flags=re.IGNORECASE,
         )
-        updated, _ = prop_pattern.subn(rf"\g<1>{fixed_version}\g<2>", content, count=1)
+        updated, prop_count = prop_pattern.subn(rf"\g<1>{fixed_version}\g<2>", content, count=1)
+        if prop_count > 0:
+            return updated
+
+    # Transitive Maven dependency: pin via <dependencyManagement>
+    if group_id and "</project>" in content:
+        dep_xml = (
+            "      <dependency>\n"
+            f"        <groupId>{group_id}</groupId>\n"
+            f"        <artifactId>{artifact_id}</artifactId>\n"
+            f"        <version>{fixed_version}</version>\n"
+            "      </dependency>\n"
+        )
+        if "<dependencyManagement>" in content and "</dependencies>" in content:
+            return re.sub(
+                r"(<dependencyManagement>\s*<dependencies>)",
+                rf"\1\n{dep_xml.rstrip()}",
+                content,
+                count=1,
+            )
+        mgmt_block = (
+            "  <dependencyManagement>\n"
+            "    <dependencies>\n"
+            f"{dep_xml}"
+            "    </dependencies>\n"
+            "  </dependencyManagement>\n"
+        )
+        return content.replace("</project>", f"{mgmt_block}</project>", 1)
     return updated
 
 
@@ -170,4 +211,8 @@ def _bump_go_mod(content: str, package: str, fixed_version: str) -> str:
         rf"^(\s*(?:require\s+)?{re.escape(package)}\s+)(v[^\s]+)",
         flags=re.MULTILINE,
     )
-    return pattern.sub(rf"\g<1>{ver}", content)
+    updated, count = pattern.subn(rf"\g<1>{ver}", content)
+    if count > 0:
+        return updated
+    sep = "" if (not content or content.endswith("\n")) else "\n"
+    return f"{content}{sep}require {package} {ver}\n"

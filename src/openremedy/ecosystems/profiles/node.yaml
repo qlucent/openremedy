@@ -3,11 +3,13 @@ detectors:
   - file: pnpm-lock.yaml
     tool: pnpm
     image: node:22-slim
+    lockfile_sync_cmd: "pnpm install --lockfile-only"
     build_cmd: "pnpm install --frozen-lockfile"
     test_cmd: "pnpm test"
   - file: package.json
     tool: npm
     image: node:22-slim
+    lockfile_sync_cmd: "npm install --package-lock-only --ignore-scripts"
     build_cmd: "npm ci --ignore-scripts"
     test_cmd: "npm test"
 rescan_commands:
