@@ -21,6 +21,7 @@ from openremedy.core.models import (
     TrajectoryRecord,
     TrajectoryStep,
 )
+from openremedy.core.ownership import OwnershipResolver
 from openremedy.core.poc_verifier import PoCVerifier, SecurityPoC
 from openremedy.core.vex import VexStatement, apply_vex_filter
 from openremedy.ecosystems.detector import detect_ecosystem
@@ -55,6 +56,7 @@ class RemediationOrchestrator:
         policy_config: OpenRemedyConfig | None = None,
         config: OrchestratorConfig | None = None,
         poc_provider: Callable[[FixUnit, Path], SecurityPoC | None] | None = None,
+        ownership_resolver: OwnershipResolver | None = None,
     ) -> None:
         self.fixers = fixers
         self.sandbox = sandbox
@@ -66,6 +68,7 @@ class RemediationOrchestrator:
         self.config = config or OrchestratorConfig()
         self.poc_provider = poc_provider
         self.poc_verifier = PoCVerifier()
+        self.ownership_resolver = ownership_resolver
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
         filtered = apply_vex_filter(findings, self.vex_statements)
@@ -112,6 +115,11 @@ class RemediationOrchestrator:
         opened_count = 0
 
         for unit in fix_units:
+            if not unit.reviewers and self.ownership_resolver is not None:
+                first_img = next((f.image_ref for f in unit.findings if f.image_ref), "")
+                owner = self.ownership_resolver.resolve(repo_url=unit.repo_url, image_ref=first_img)
+                if owner and owner.reviewers:
+                    unit.reviewers = list(owner.reviewers)
             if not unit.reviewers and unit.target_files:
                 unit.reviewers = codeowners.resolve_reviewers(unit.target_files)
             if opened_count >= self.config.max_prs_per_run:

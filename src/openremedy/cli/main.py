@@ -196,6 +196,14 @@ def remediate(
     memory_file: Path | None = typer.Option(None, "--memory-file", help="Fix-Memory JSONL store for RAG"),
     summary_out: Path | None = typer.Option(None, "--summary-out", help="Write Markdown CI job summary"),
     json_out: Path | None = typer.Option(None, "--json-out", help="Write machine-readable JSON outcomes"),
+    backstage_catalog: list[Path] = typer.Option([], "--backstage-catalog", help="Backstage catalog-info.yaml file(s)"),
+    asset_map: Path | None = typer.Option(None, "--asset-map", help="Declarative asset-map.yaml ownership map"),
+    slack_webhook: str | None = typer.Option(None, "--slack-webhook", envvar="SLACK_WEBHOOK_URL"),
+    slack_channel: str | None = typer.Option(None, "--slack-channel", help="Slack channel override"),
+    jira_url: str | None = typer.Option(None, "--jira-url", help="Jira base URL"),
+    jira_project: str | None = typer.Option(None, "--jira-project", help="Jira project key"),
+    jira_email: str | None = typer.Option(None, "--jira-email", help="Jira email for Basic Auth"),
+    jira_token: str | None = typer.Option(None, "--jira-token", envvar="JIRA_API_TOKEN"),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -259,6 +267,17 @@ def remediate(
     else:
         scm = LocalGitSCM()
 
+    from openremedy.core.ownership import OwnershipResolver
+    from openremedy.plugins.notifications import dispatch_notifications
+
+    bs_paths = list(backstage_catalog) or [Path(p) for p in policy_cfg.ownership.backstage_catalogs]
+    eff_asset_map = asset_map or (Path(policy_cfg.ownership.asset_map) if policy_cfg.ownership.asset_map else None)
+    ownership_resolver = (
+        OwnershipResolver.from_files(backstage_paths=bs_paths, asset_map_path=eff_asset_map)
+        if (bs_paths or eff_asset_map)
+        else None
+    )
+
     orchestrator = RemediationOrchestrator(
         fixers=fixers,
         sandbox=verifier,
@@ -268,6 +287,7 @@ def remediate(
         vex_statements=_load_vex_files(vex),
         policy_config=policy_cfg,
         poc_provider=poc_provider,
+        ownership_resolver=ownership_resolver,
         config=OrchestratorConfig(
             min_severity=min_severity if config_file is None else policy_cfg.min_severity,
             max_prs_per_run=max_prs if config_file is None else policy_cfg.max_prs_per_run,
@@ -280,6 +300,19 @@ def remediate(
     )
 
     outcomes = orchestrator.run(findings, workspace_dir=repo)
+    effective_repo = github_repo or gitlab_project or str(repo)
+    owner = ownership_resolver.resolve(repo_url=effective_repo) if ownership_resolver else None
+    dispatch_notifications(
+        outcomes,
+        repo_url=effective_repo,
+        owner=owner,
+        slack_webhook=slack_webhook,
+        slack_channel=slack_channel or policy_cfg.notifications.slack_channel,
+        jira_url=jira_url or policy_cfg.notifications.jira_url,
+        jira_token=jira_token,
+        jira_project=jira_project or policy_cfg.notifications.jira_project,
+        jira_email=jira_email or policy_cfg.notifications.jira_email,
+    )
     table = Table(title="OpenRemedy Remediation Results")
     table.add_column("FixUnit", style="cyan")
     table.add_column("Status")

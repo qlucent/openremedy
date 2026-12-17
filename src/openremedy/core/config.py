@@ -29,6 +29,20 @@ class SemverPolicy(BaseModel):
     major: SemverAction = SemverAction.DRAFT_PR
 
 
+class OwnershipConfig(BaseModel):
+    backstage_catalogs: list[str] = Field(default_factory=list)
+    asset_map: str | None = None
+
+
+class NotificationsConfig(BaseModel):
+    slack_webhook_env: str = "SLACK_WEBHOOK_URL"
+    slack_channel: str | None = None
+    jira_url: str | None = None
+    jira_project: str | None = None
+    jira_email: str | None = None
+    jira_token_env: str = "JIRA_API_TOKEN"
+
+
 class OpenRemedyConfig(BaseModel):
     """Declarative Policy-as-Code schema loaded from `openremedy.yaml`."""
 
@@ -44,6 +58,8 @@ class OpenRemedyConfig(BaseModel):
     allowed_file_prefixes: list[str] = Field(default_factory=list)
     semver: SemverPolicy = Field(default_factory=SemverPolicy)
     auto_assign_codeowners: bool = True
+    ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
 
     def to_policy_config(self) -> PolicyConfig:
         return PolicyConfig(

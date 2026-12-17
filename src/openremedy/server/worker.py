@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -10,12 +11,14 @@ from typing import Any
 from openremedy.core.config import load_config
 from openremedy.core.models import Finding
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
+from openremedy.core.ownership import OwnershipResolver
 from openremedy.core.policy import PatchPolicyGuard
 from openremedy.core.redactor import SecretRedactor
 from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
 from openremedy.plugins.fixers.dockerfile import DockerfileFixer
 from openremedy.plugins.fixers.iac import IaCHardeningFixer
 from openremedy.plugins.fixers.semgrep_autofix import SemgrepAutofixFixer
+from openremedy.plugins.notifications import dispatch_notifications
 from openremedy.plugins.sandboxes.local import LocalSandbox
 from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
@@ -48,6 +51,17 @@ def default_job_executor(job: dict[str, Any]) -> dict[str, Any]:
 
     policy_cfg = load_config(workspace_dir=workspace if workspace.exists() else None)
     patch_out = Path(payload["output_dir"]) if payload.get("output_dir") else None
+    backstage_paths = [Path(p) for p in (payload.get("backstage_catalogs") or policy_cfg.ownership.backstage_catalogs)]
+    asset_map_raw = payload.get("asset_map") or policy_cfg.ownership.asset_map
+    ownership_resolver = (
+        OwnershipResolver.from_files(
+            backstage_paths=backstage_paths,
+            asset_map_path=Path(asset_map_raw) if asset_map_raw else None,
+        )
+        if (backstage_paths or asset_map_raw)
+        else None
+    )
+
     orch = RemediationOrchestrator(
         fixers={
             "deterministic_bump": DeterministicBumpFixer(),
@@ -58,6 +72,7 @@ def default_job_executor(job: dict[str, Any]) -> dict[str, Any]:
         sandbox=LocalSandbox(policy_guard=PatchPolicyGuard(policy_cfg.to_policy_config())),
         scm=LocalGitSCM(output_dir=patch_out),
         policy_config=policy_cfg,
+        ownership_resolver=ownership_resolver,
         config=OrchestratorConfig(
             min_severity=policy_cfg.min_severity,
             max_prs_per_run=policy_cfg.max_prs_per_run,
@@ -66,6 +81,18 @@ def default_job_executor(job: dict[str, Any]) -> dict[str, Any]:
     )
 
     outcomes = orch.run(findings, workspace_dir=workspace)
+    owner = ownership_resolver.resolve(repo_url=repo_url) if ownership_resolver else None
+    notif_result = dispatch_notifications(
+        outcomes,
+        repo_url=repo_url,
+        owner=owner,
+        slack_webhook=payload.get("slack_webhook") or os.environ.get(policy_cfg.notifications.slack_webhook_env),
+        slack_channel=payload.get("slack_channel") or policy_cfg.notifications.slack_channel,
+        jira_url=payload.get("jira_url") or policy_cfg.notifications.jira_url,
+        jira_token=payload.get("jira_token") or os.environ.get(policy_cfg.notifications.jira_token_env),
+        jira_project=payload.get("jira_project") or policy_cfg.notifications.jira_project,
+        jira_email=payload.get("jira_email") or policy_cfg.notifications.jira_email,
+    )
     opened_prs = [
         {
             "pr_url": o.pr_url,
@@ -79,6 +106,7 @@ def default_job_executor(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "opened_prs": opened_prs,
         "vex_suppressed": vex_suppressed,
+        "notifications": notif_result,
         "outcomes": [
             {"fix_unit_id": o.fix_unit.id, "status": o.status, "message": o.message}
             for o in outcomes
