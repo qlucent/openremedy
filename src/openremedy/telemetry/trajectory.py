@@ -142,3 +142,56 @@ class TrajectoryStore:
                 fh.write(json.dumps(pair) + "\n")
                 count += 1
         return count
+
+    def export_rlvr_jsonl(self, output_path: Path) -> int:
+        """Export deterministic verifiable reward records for GRPO / RLVR fine-tuning."""
+        records = self.load_all()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        count = 0
+        with output_path.open("w", encoding="utf-8") as fh:
+            for rec in records:
+                if not rec.candidate_diff:
+                    continue
+                reward, breakdown = compute_rlvr_reward(rec)
+                row = {
+                    "trajectory_id": rec.trajectory_id,
+                    "fix_unit_id": rec.fix_unit_id,
+                    "domain": rec.domain.value,
+                    "ecosystem": rec.ecosystem,
+                    "fixer_used": rec.fixer_used,
+                    "model_name": rec.model_name,
+                    "attempts": rec.attempts,
+                    "candidate_diff": rec.candidate_diff,
+                    "reward": reward,
+                    "reward_breakdown": breakdown,
+                }
+                fh.write(json.dumps(row) + "\n")
+                count += 1
+        return count
+
+
+def compute_rlvr_reward(rec: TrajectoryRecord) -> tuple[float, dict[str, float]]:
+    """Compute a deterministic verifiable reward in [-1.0, +1.4] for GRPO / RLVR training."""
+    if not rec.policy_guard_passed:
+        return -1.0, {"policy_violation_penalty": -1.0}
+    if not rec.build_passed:
+        return -0.8, {"build_failure_penalty": -0.8}
+    if not rec.tests_passed:
+        return -0.3, {"test_failure_penalty": -0.3}
+
+    breakdown: dict[str, float] = {"verified_pass": 1.0}
+    changed_lines = sum(
+        1
+        for line in rec.candidate_diff.splitlines()
+        if (line.startswith("+") or line.startswith("-"))
+        and not line.startswith(("+++", "---"))
+    )
+    if 0 < changed_lines <= 40:
+        breakdown["minimal_diff_bonus"] = 0.2
+    if rec.pr_outcome == "merged_as_is":
+        breakdown["human_merge_bonus"] = 0.2
+    elif rec.pr_outcome == "closed_rejected":
+        breakdown["human_rejection_penalty"] = -0.6
+
+    total = round(sum(breakdown.values()), 2)
+    return total, breakdown

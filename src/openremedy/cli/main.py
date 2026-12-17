@@ -10,7 +10,7 @@ from rich.table import Table
 
 from openremedy import __version__
 from openremedy.core.config import load_config
-from openremedy.core.evaluator import run_benchmark_suite
+from openremedy.core.evaluator import compare_eval_reports, run_benchmark_suite
 from openremedy.core.grouper import group_findings
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
@@ -299,17 +299,51 @@ def sync_feedback_cmd(
 @app.command("export-dataset")
 def export_dataset(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--input"),
-    fmt: str = typer.Option("sft", "--format", help="Dataset format: 'sft' or 'dpo'"),
+    fmt: str = typer.Option("sft", "--format", help="Dataset format: 'sft', 'dpo', or 'rlvr'"),
     output: Path = typer.Option(Path("trajectories/dataset.jsonl"), "--output"),
 ) -> None:
-    """Export logged remediation trajectories into SFT or DPO fine-tuning JSONL datasets."""
+    """Export logged remediation trajectories into SFT, DPO, or RLVR/GRPO fine-tuning JSONL datasets."""
     store = TrajectoryStore(trajectory_file)
-    count = (
-        store.export_dpo_pairs_jsonl(output)
-        if fmt == "dpo"
-        else store.export_sft_jsonl(output)
-    )
+    if fmt == "dpo":
+        count = store.export_dpo_pairs_jsonl(output)
+    elif fmt == "rlvr":
+        count = store.export_rlvr_jsonl(output)
+    else:
+        count = store.export_sft_jsonl(output)
     console.print(f"[green]Exported {count} {fmt.upper()} training record(s) to {output}[/green]")
+
+
+@app.command("eval-compare")
+def eval_compare(
+    baseline: Path = typer.Argument(..., help="Baseline eval report JSON"),
+    candidate: Path = typer.Argument(..., help="Candidate eval report JSON"),
+) -> None:
+    """Compare two `openremedy eval --json-out` scorecards side by side."""
+    diff = compare_eval_reports(baseline, candidate)
+    table = Table(
+        title=f"OpenRemedy Eval Comparison: {diff['baseline_model']} vs {diff['candidate_model']}"
+    )
+    table.add_column("Benchmark", style="cyan", no_wrap=True)
+    table.add_column("Baseline", justify="right")
+    table.add_column("Candidate", justify="right")
+    table.add_column("Pass Delta", justify="right")
+    table.add_column("Time Delta (s)", justify="right")
+
+    for row in diff["rows"]:
+        delta = row["pass_rate_delta"]
+        sign = "+" if delta > 0 else ""
+        t_delta = row["speed_delta_seconds"]
+        t_sign = "+" if t_delta > 0 else ""
+        table.add_row(
+            row["benchmark"],
+            f"{row['baseline_pass_rate']:.1f}%",
+            f"{row['candidate_pass_rate']:.1f}%",
+            f"{sign}{delta:.1f}%",
+            f"{t_sign}{t_delta:.2f}s",
+        )
+    console.print(table)
+    overall = diff["overall_pass_rate_delta"]
+    console.print(f"[bold]Overall Pass Rate Delta:[/bold] {'+' if overall > 0 else ''}{overall:.1f}%")
 
 
 @app.command("eval")

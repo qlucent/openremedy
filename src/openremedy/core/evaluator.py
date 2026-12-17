@@ -139,3 +139,38 @@ def run_benchmark_suite(
         overall_pass_rate=overall_rate,
         results=results,
     )
+
+
+def compare_eval_reports(baseline_path: Path, candidate_path: Path) -> dict:
+    """Compare two EvalReport JSON files side by side for model/prompt regression tracking."""
+    base = EvalReport.model_validate_json(baseline_path.read_text(encoding="utf-8"))
+    cand = EvalReport.model_validate_json(candidate_path.read_text(encoding="utf-8"))
+
+    base_map = {r.benchmark: r for r in base.results}
+    cand_map = {r.benchmark: r for r in cand.results}
+    all_names = sorted(set(base_map) | set(cand_map))
+
+    rows = []
+    for name in all_names:
+        b = base_map.get(name)
+        c = cand_map.get(name)
+        b_rate = b.pass_rate if b else 0.0
+        c_rate = c.pass_rate if c else 0.0
+        b_time = b.duration_seconds if b else 0.0
+        c_time = c.duration_seconds if c else 0.0
+        rows.append({
+            "benchmark": name,
+            "baseline_pass_rate": b_rate,
+            "candidate_pass_rate": c_rate,
+            "pass_rate_delta": round(c_rate - b_rate, 1),
+            "baseline_seconds": b_time,
+            "candidate_seconds": c_time,
+            "speed_delta_seconds": round(c_time - b_time, 2),
+        })
+
+    return {
+        "baseline_model": base.model_name or baseline_path.name,
+        "candidate_model": cand.model_name or candidate_path.name,
+        "overall_pass_rate_delta": round(cand.overall_pass_rate - base.overall_pass_rate, 1),
+        "rows": rows,
+    }
