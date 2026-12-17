@@ -81,7 +81,7 @@ flowchart TD
 ## Key Features (`v0.1`)
 
 - **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, **Anchore Grype JSON**, and **Checkov JSON** (Terraform & Kubernetes IaC).
-- **Smart Deduplication & Fix-Unit Grouping:** Collapses duplicate alerts and groups N CVEs or misconfigurations into **1 clean PR per FixUnit** prioritized by severity, KEV, EPSS, and runtime exposure.
+- **Smart Deduplication, VEX & Reachability Prioritization:** Collapses duplicate alerts, suppresses `not_affected` / `fixed` CVEs via **OpenVEX** and **CycloneDX VEX** (`--vex`) with full audit trails, weights static reachability (`--skip-unreachable`), and groups N findings into **1 clean PR per FixUnit**.
 - **Deterministic-First Routing:**
   - `deterministic_bump`: Zero-LLM manifest version upgrades (`requirements.txt`, `package.json`, `pom.xml`, `go.mod`).
   - `dockerfile_fix`: Zero-LLM Dockerfile security hardening (`DS002` non-root `USER`, `DS005` `ADD` -> `COPY`).

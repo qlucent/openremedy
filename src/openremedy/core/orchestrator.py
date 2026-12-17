@@ -17,6 +17,7 @@ from openremedy.core.models import (
     TrajectoryRecord,
     TrajectoryStep,
 )
+from openremedy.core.vex import VexStatement, apply_vex_filter
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin, SCMPlugin
 from openremedy.telemetry.memory import FixMemoryStore
@@ -31,6 +32,7 @@ class OrchestratorConfig:
     dry_run: bool = True
     draft_pr: bool = False
     skip_unfixed_packages: bool = True
+    skip_unreachable: bool = False
 
 
 class RemediationOrchestrator:
@@ -43,6 +45,7 @@ class RemediationOrchestrator:
         scm: SCMPlugin,
         trajectory_store: TrajectoryStore | None = None,
         fix_memory: FixMemoryStore | None = None,
+        vex_statements: list[VexStatement] | None = None,
         config: OrchestratorConfig | None = None,
     ) -> None:
         self.fixers = fixers
@@ -50,19 +53,46 @@ class RemediationOrchestrator:
         self.scm = scm
         self.trajectory_store = trajectory_store
         self.fix_memory = fix_memory
+        self.vex_statements = vex_statements or []
         self.config = config or OrchestratorConfig()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
+        filtered = apply_vex_filter(findings, self.vex_statements)
         return group_findings(
-            findings,
+            filtered.active_findings,
             min_severity=self.config.min_severity,
             skip_unfixed_packages=self.config.skip_unfixed_packages,
+            skip_unreachable=self.config.skip_unreachable,
         )
 
     def run(self, findings: list[Finding], workspace_dir: Path) -> list[RemediationOutcome]:
-        fix_units = self.plan(findings)
-        ecosystem_profile = detect_ecosystem(workspace_dir)
+        vex_result = apply_vex_filter(findings, self.vex_statements)
         outcomes: list[RemediationOutcome] = []
+
+        for sup in vex_result.suppressed:
+            sup_unit = FixUnit(
+                id=f"VEX-{sup.finding.id[:8].upper()}",
+                repo_url=sup.finding.repo_url,
+                domain=sup.finding.domain,
+                findings=[sup.finding],
+                recommended_strategy=FixStrategy.SUGGEST_ONLY,
+                summary=f"Suppressed: {sup.finding.cve_id or sup.finding.rule_id or sup.finding.title}",
+            )
+            outcomes.append(
+                RemediationOutcome(
+                    fix_unit=sup_unit,
+                    status="suppressed_vex",
+                    message=sup.reason_summary,
+                )
+            )
+
+        fix_units = group_findings(
+            vex_result.active_findings,
+            min_severity=self.config.min_severity,
+            skip_unfixed_packages=self.config.skip_unfixed_packages,
+            skip_unreachable=self.config.skip_unreachable,
+        )
+        ecosystem_profile = detect_ecosystem(workspace_dir)
         opened_count = 0
 
         for unit in fix_units:

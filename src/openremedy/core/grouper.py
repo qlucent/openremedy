@@ -9,7 +9,7 @@ from openremedy.core.models import Domain, Finding, FixStrategy, FixUnit, Severi
 
 
 def compute_priority(findings: list[Finding]) -> float:
-    """Compute a 0-100 risk priority score combining severity, KEV, EPSS, and runtime exposure."""
+    """Compute a 0-100 risk priority score combining severity, KEV, EPSS, runtime, and reachability."""
     if not findings:
         return 0.0
 
@@ -19,7 +19,15 @@ def compute_priority(findings: list[Finding]) -> float:
     max_epss = max((f.epss_score or 0.0) for f in findings)
     epss_bonus = min(max_epss * 8.0, 8.0)
     volume_bonus = min(len(findings) * 0.5, 5.0)
-    return round(min(base + kev_bonus + runtime_bonus + epss_bonus + volume_bonus, 100.0), 2)
+
+    reachability_adj = 0.0
+    if any(f.reachable is True for f in findings):
+        reachability_adj = 8.0
+    elif all(f.reachable is False for f in findings):
+        reachability_adj = -15.0
+
+    score = base + kev_bonus + runtime_bonus + epss_bonus + volume_bonus + reachability_adj
+    return round(max(1.0, min(score, 100.0)), 2)
 
 
 def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
@@ -51,6 +59,7 @@ def group_findings(
     findings: list[Finding],
     min_severity: Severity = Severity.MEDIUM,
     skip_unfixed_packages: bool = True,
+    skip_unreachable: bool = False,
 ) -> list[FixUnit]:
     """Deduplicate findings and group them into 1-PR-per-FixUnit work items."""
     # 1. Deduplicate by fingerprint, keeping highest risk metadata
@@ -68,11 +77,13 @@ def group_findings(
         if existing is None:
             deduped[finding.id] = finding
         else:
-            # Merge enrichment flags (e.g., Wiz runtime exposure onto Trivy finding)
+            merged_reachable = _merge_reachable(existing.reachable, finding.reachable)
+            # Merge enrichment flags (e.g., runtime exposure / reachability onto Trivy finding)
             merged = existing.model_copy(
                 update={
                     "is_kev": existing.is_kev or finding.is_kev,
                     "runtime_exposed": existing.runtime_exposed or finding.runtime_exposed,
+                    "reachable": merged_reachable,
                     "epss_score": max(
                         filter(None, [existing.epss_score, finding.epss_score]),
                         default=None,
@@ -81,6 +92,9 @@ def group_findings(
                 }
             )
             deduped[finding.id] = merged
+
+    if skip_unreachable:
+        deduped = {fid: f for fid, f in deduped.items() if f.reachable is not False}
 
     # 2. Group into FixUnits
     buckets: dict[tuple[str, Domain, str], list[Finding]] = defaultdict(list)
@@ -154,3 +168,11 @@ def _build_summary(domain: Domain, findings: list[Finding]) -> str:
     rule = findings[0].rule_id or findings[0].title
     loc = findings[0].location.file_path if findings[0].location else "source"
     return f"Fix {rule} in {loc}"
+
+
+def _merge_reachable(first: bool | None, second: bool | None) -> bool | None:
+    if first is True or second is True:
+        return True
+    if first is False or second is False:
+        return False
+    return None

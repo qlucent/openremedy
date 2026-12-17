@@ -76,10 +76,11 @@ class Finding(BaseModel):
     image_ref: str | None = None
     # Code / SAST fields
     location: CodeLocation | None = None
-    # Risk enrichment (e.g., Wiz, EPSS, CISA KEV)
+    # Risk enrichment (e.g., Wiz, EPSS, CISA KEV, static reachability)
     is_kev: bool = False
     epss_score: float | None = None
     runtime_exposed: bool = False
+    reachable: bool | None = None
     raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
     def model_post_init(self, __context: Any) -> None:
