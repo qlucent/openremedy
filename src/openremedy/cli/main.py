@@ -528,6 +528,76 @@ def eval_benchmarks(
         console.print(f"[green]Wrote JSON eval report to {json_out}[/green]")
 
 
+@app.command("benchmark-live")
+def benchmark_live(
+    targets_file: Path = typer.Option(Path("benchmarks/live-targets.yaml"), "--targets", help="Live targets YAML"),
+    target: list[str] = typer.Option([], "--target", help="Filter to specific target name(s)"),
+    sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
+    enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable LLM fixer for live benchmark"),
+    llm_base_url: str | None = typer.Option(None, "--llm-base-url"),
+    llm_model: str | None = typer.Option(None, "--llm-model"),
+    llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort"),
+    min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Write JSON live benchmark report"),
+    markdown_out: Path | None = typer.Option(None, "--markdown-out", help="Write Markdown scorecard"),
+) -> None:
+    """Run real-scanner live benchmarks (pre-scan -> remediate -> apply -> post-scan delta)."""
+    from openremedy.benchmarks.live_runner import (
+        LiveBenchmarkRunner,
+        load_live_targets,
+        render_live_markdown_summary,
+    )
+
+    fixers = {
+        "deterministic_bump": DeterministicBumpFixer(),
+        "dockerfile_fix": DockerfileFixer(),
+        "iac_fix": IaCHardeningFixer(),
+        "semgrep_autofix": SemgrepAutofixFixer(),
+    }
+    if enable_llm:
+        llm = OpenAICompatLLM(
+            base_url=llm_base_url,
+            default_model=llm_model,
+            reasoning_effort=llm_reasoning_effort,
+        )
+        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
+
+    targets = load_live_targets(targets_file, selected=target or None)
+    runner = LiveBenchmarkRunner(
+        fixers=fixers,
+        sandbox=DockerSandbox() if sandbox == "docker" else LocalSandbox(),
+        min_severity=min_severity,
+        model_name=llm_model if enable_llm and llm_model else "deterministic-only",
+    )
+    report = runner.run_targets(targets)
+
+    table = Table(title=f"OpenRemedy Live Benchmark ({report.model_name})")
+    table.add_column("Target", style="cyan", no_wrap=True)
+    table.add_column("Pre", justify="right")
+    table.add_column("Post", justify="right")
+    table.add_column("Eliminated", justify="right", style="green")
+    table.add_column("Reduction", justify="right")
+    table.add_column("Status", no_wrap=True)
+
+    for r in report.results:
+        table.add_row(
+            r.target,
+            str(r.pre_findings),
+            str(r.post_findings),
+            str(r.findings_eliminated),
+            f"{r.reduction_pct:.1f}%",
+            r.status,
+        )
+    console.print(table)
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(render_live_markdown_summary(report), encoding="utf-8")
+
+
 @memory_app.command("list")
 def memory_list(
     memory_file: Path = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
