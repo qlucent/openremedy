@@ -6,6 +6,7 @@ from pathlib import Path
 
 from openremedy.core.models import FixUnit, PatchProposal, VerificationResult
 from openremedy.plugins.scm.github import render_pr_body
+from openremedy.telemetry.attestation import write_attestation
 
 
 class LocalGitSCM:
@@ -28,4 +29,5 @@ class LocalGitSCM:
         pr_md = out_dir / f"{fix_unit.id}.pr.md"
         patch_file.write_text(patch.diff, encoding="utf-8")
         pr_md.write_text(render_pr_body(fix_unit, patch, verification), encoding="utf-8")
+        write_attestation(out_dir, fix_unit, patch, verification, pr_url=str(patch_file))
         return str(patch_file)
