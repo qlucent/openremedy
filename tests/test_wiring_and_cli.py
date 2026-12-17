@@ -110,3 +110,50 @@ def test_dispatch_notifications_noop_when_unconfigured() -> None:
     )
     res = dispatch_notifications([RemediationOutcome(fix_unit=unit, status="dry_run_verified")], repo_url="acme/app")
     assert res == {"jira_issues": [], "slack_sent": False}
+
+
+def test_sync_feedback_writes_openvex_for_rejected_prs(tmp_path: Path) -> None:
+    from openremedy.core.models import TrajectoryRecord
+    from openremedy.core.vex import load_vex_statements
+    from openremedy.telemetry.feedback import sync_pr_feedback
+    from openremedy.telemetry.trajectory import TrajectoryStore
+
+    store = TrajectoryStore(tmp_path / "runs.jsonl")
+    store.record(
+        TrajectoryRecord(
+            trajectory_id="TRJ-REJ-1",
+            fix_unit_id="FU-CVE-2024-9876",
+            domain=Domain.PACKAGE,
+            ecosystem="urllib3",
+            fixer_used="deterministic_bump",
+            pr_url="https://github.com/acme/api/pull/77",
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pulls/77"):
+            return httpx.Response(200, json={"state": "closed", "merged": False})
+        if request.url.path.endswith("/issues/77/comments"):
+            return httpx.Response(
+                200,
+                json=[{"body": "Closing CVE-2024-9876: vulnerable code is unreachable in our service."}],
+            )
+        if request.url.path.endswith("/pulls/77/comments"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    vex_path = tmp_path / "rejected.openvex.json"
+    summary = sync_pr_feedback(
+        store,
+        github_token="ghs_test",
+        transport=httpx.MockTransport(handler),
+        vex_out=vex_path,
+    )
+    assert summary.closed_rejected == 1
+    assert summary.vex_statements_generated == 1
+    assert vex_path.exists()
+
+    stmts = load_vex_statements(vex_path)
+    assert len(stmts) == 1
+    assert stmts[0].vuln_id == "CVE-2024-9876"
+    assert stmts[0].justification == "vulnerable_code_not_in_execute_path"

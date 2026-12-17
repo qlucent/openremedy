@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from openremedy.core.vex_generator import (
+    PRRejectionEvent,
+    infer_vex_justification,
+    write_openvex_document,
+)
 from openremedy.plugins.scm.github import GitHubSCM
 from openremedy.plugins.scm.gitlab import GitLabSCM
 from openremedy.telemetry.memory import FixMemoryEntry, FixMemoryStore
@@ -15,6 +21,7 @@ from openremedy.telemetry.trajectory import TrajectoryStore
 
 _GITHUB_PR_RE = re.compile(r"^https?://([^/]+)/([^/]+/[^/]+)/pull/(\d+)")
 _GITLAB_MR_RE = re.compile(r"^(https?://[^/]+)/(.+?)/-/merge_requests/(\d+)")
+_CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -25,6 +32,7 @@ class FeedbackSyncSummary:
     merged_with_edits: int = 0
     closed_rejected: int = 0
     promoted_to_memory: int = 0
+    vex_statements_generated: int = 0
 
 
 def sync_pr_feedback(
@@ -33,6 +41,7 @@ def sync_pr_feedback(
     github_token: str | None = None,
     gitlab_token: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    vex_out: Path | None = None,
 ) -> FeedbackSyncSummary:
     """Poll GitHub/GHE & GitLab for PR/MR outcomes and update trajectories + Fix-Memory."""
     records = trajectory_store.load_all()
@@ -101,6 +110,28 @@ def sync_pr_feedback(
 
     if summary.updated > 0:
         trajectory_store.rewrite_all(updated_records)
+
+    if vex_out is not None:
+        rejection_events: list[PRRejectionEvent] = []
+        for rec in updated_records:
+            if rec.pr_outcome != "closed_rejected":
+                continue
+            combined_comment = " ".join(rec.review_comments).strip()
+            if not combined_comment or infer_vex_justification(combined_comment) is None:
+                continue
+            cve_match = _CVE_RE.search(combined_comment) or _CVE_RE.search(rec.fix_unit_id)
+            vuln_id = cve_match.group(0).upper() if cve_match else rec.fix_unit_id
+            rejection_events.append(
+                PRRejectionEvent(
+                    vuln_id=vuln_id,
+                    product=rec.ecosystem or "",
+                    pr_url=rec.pr_url or "",
+                    reviewer_comment=combined_comment,
+                )
+            )
+        if rejection_events:
+            write_openvex_document(rejection_events, vex_out)
+            summary.vex_statements_generated = len(rejection_events)
 
     return summary
 

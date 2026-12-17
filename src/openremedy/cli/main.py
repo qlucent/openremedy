@@ -388,17 +388,19 @@ def run_worker(
 def sync_feedback_cmd(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
     memory_file: Path | None = typer.Option(Path("memory/fix_memory.jsonl"), "--memory-file"),
+    vex_out: Path | None = typer.Option(None, "--vex-out", help="Write OpenVEX v0.2.0 statements from rejected PRs"),
 ) -> None:
-    """Sync GitHub/GHE & GitLab PR/MR merge outcomes and human edits back into telemetry & Fix-Memory."""
+    """Sync GitHub/GHE & GitLab PR/MR merge outcomes and human edits back into telemetry, Fix-Memory & OpenVEX."""
     store = TrajectoryStore(trajectory_file)
     mem = FixMemoryStore(memory_file) if memory_file else None
-    summary = sync_pr_feedback(store, fix_memory=mem)
+    summary = sync_pr_feedback(store, fix_memory=mem, vex_out=vex_out)
+    vex_note = f", {summary.vex_statements_generated} OpenVEX statement(s) written" if vex_out else ""
     console.print(
         f"[green]Checked {summary.checked} PR(s): "
         f"{summary.merged_as_is} merged_as_is, "
         f"{summary.merged_with_edits} merged_with_edits, "
         f"{summary.closed_rejected} closed_rejected, "
-        f"{summary.promoted_to_memory} promoted to Fix-Memory.[/green]"
+        f"{summary.promoted_to_memory} promoted to Fix-Memory{vex_note}.[/green]"
     )
 
 
@@ -407,9 +409,18 @@ def watch_prs(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
     github_token: str | None = typer.Option(None, "--github-token", envvar="GITHUB_TOKEN"),
     gitlab_token: str | None = typer.Option(None, "--gitlab-token", envvar="GITLAB_TOKEN"),
+    repo: Path | None = typer.Option(None, "--repo", help="Local git repo path for --auto-rebase / --self-heal"),
+    base_branch: str = typer.Option("main", "--base-branch", help="Base branch for safe rebase"),
+    auto_rebase: bool = typer.Option(False, "--auto-rebase", help="Safely rebase BEHIND_BASE PR branches onto base"),
+    self_heal: bool = typer.Option(False, "--self-heal", help="Export sanitized CI failure feedback for FAILED PRs"),
+    heal_feedback_dir: Path = typer.Option(
+        Path(".openremedy-heal"),
+        "--heal-feedback-dir",
+        help="Directory to write sanitized self-heal CI feedback prompts",
+    ),
 ) -> None:
-    """Inspect remote GitHub/GHE & GitLab CI check statuses for PRs logged in trajectories."""
-    from openremedy.core.ci_watcher import RemoteCIWatcher
+    """Inspect remote GitHub/GHE & GitLab CI checks with optional safe rebase and self-heal feedback export."""
+    from openremedy.core.ci_watcher import CIState, RemoteCIWatcher
 
     store = TrajectoryStore(trajectory_file)
     pr_urls = sorted({r.pr_url for r in store.load_all() if r.pr_url and r.pr_url.startswith("http")})
@@ -423,6 +434,7 @@ def watch_prs(
     table.add_column("Branch", no_wrap=True)
     table.add_column("CI State", no_wrap=True)
     table.add_column("Failed Checks")
+    table.add_column("Action")
 
     for url in pr_urls:
         status = watcher.inspect_pr_url(
@@ -431,13 +443,26 @@ def watch_prs(
             gitlab_token=gitlab_token or "",
         )
         if status is None:
-            table.add_row(url, "-", "skipped (missing token or unsupported URL)", "-")
+            table.add_row(url, "-", "skipped (missing token or unsupported URL)", "-", "-")
             continue
+
+        action_note = "-"
+        if auto_rebase and status.state == CIState.BEHIND_BASE and repo is not None and status.branch:
+            ok, msg = watcher.safe_rebase_branch(repo, status.branch, base_branch=base_branch)
+            action_note = f"rebase: {'ok' if ok else 'aborted'} ({msg})"
+        elif self_heal and status.state == CIState.FAILED:
+            heal_feedback_dir.mkdir(parents=True, exist_ok=True)
+            safe_name = (status.branch or "pr").replace("/", "_").replace("..", "_")
+            fb_file = heal_feedback_dir / f"{safe_name}.feedback.md"
+            fb_file.write_text(watcher.build_self_heal_feedback(status), encoding="utf-8")
+            action_note = f"self-heal feedback -> {fb_file}"
+
         table.add_row(
             status.pr_url,
             status.branch or "-",
             status.state.value,
             ", ".join(status.failed_checks) or "-",
+            action_note,
         )
     console.print(table)
 

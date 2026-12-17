@@ -104,6 +104,13 @@ class GitHubSCM:
             comments_resp.raise_for_status()
             comments = [c.get("body", "") for c in comments_resp.json()]
 
+            issue_comments_resp = client.get(
+                f"{self.api_base_url}/repos/{self.repo}/issues/{pr_number}/comments",
+                headers=headers,
+            )
+            if issue_comments_resp.status_code == 200:
+                comments.extend(c.get("body", "") for c in issue_comments_resp.json())
+
             final_diff: str | None = None
             if pr_data.get("merged"):
                 diff_resp = client.get(
