@@ -22,7 +22,9 @@ from openremedy.plugins.fixers.deterministic import DeterministicBumpFixer
 from openremedy.plugins.fixers.dockerfile import DockerfileFixer
 from openremedy.plugins.fixers.iac import IaCHardeningFixer
 from openremedy.plugins.fixers.llm_agent import LLMAgentFixer
+from openremedy.plugins.fixers.openrewrite import OpenRewriteFixer
 from openremedy.plugins.fixers.renovate import RenovateFixer
+from openremedy.plugins.fixers.semgrep_autofix import SemgrepAutofixFixer
 from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
 from openremedy.plugins.sandboxes.docker import DockerSandbox
 from openremedy.plugins.sandboxes.local import LocalSandbox
@@ -195,6 +197,8 @@ def remediate(
         "deterministic_bump": DeterministicBumpFixer(),
         "dockerfile_fix": DockerfileFixer(),
         "iac_fix": IaCHardeningFixer(),
+        "semgrep_autofix": SemgrepAutofixFixer(),
+        "openrewrite": OpenRewriteFixer(),
         "renovate": RenovateFixer(),
         "copacetic": CopaceticFixer(trivy_report_path=trivy[0] if trivy else None),
     }

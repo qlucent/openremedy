@@ -47,6 +47,8 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
         return FixStrategy.LLM_AGENT
 
     if domain == Domain.CODE:
+        if any(f.raw_metadata.get("autofix_hint") for f in findings):
+            return FixStrategy.SEMGREP_AUTOFIX
         return FixStrategy.LLM_AGENT
 
     if domain == Domain.IAC:

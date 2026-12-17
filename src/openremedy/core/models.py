@@ -39,6 +39,8 @@ class FixStrategy(StrEnum):
     DETERMINISTIC_BUMP = "deterministic_bump"
     DOCKERFILE_FIX = "dockerfile_fix"
     IAC_FIX = "iac_fix"
+    SEMGREP_AUTOFIX = "semgrep_autofix"
+    OPENREWRITE = "openrewrite"
     RENOVATE = "renovate"
     COPACETIC = "copacetic"
     LLM_AGENT = "llm_agent"
