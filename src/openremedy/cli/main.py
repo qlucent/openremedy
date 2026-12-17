@@ -334,6 +334,46 @@ def sync_feedback_cmd(
     )
 
 
+@app.command("watch-prs")
+def watch_prs(
+    trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
+    github_token: str | None = typer.Option(None, "--github-token", envvar="GITHUB_TOKEN"),
+    gitlab_token: str | None = typer.Option(None, "--gitlab-token", envvar="GITLAB_TOKEN"),
+) -> None:
+    """Inspect remote GitHub/GHE & GitLab CI check statuses for PRs logged in trajectories."""
+    from openremedy.core.ci_watcher import RemoteCIWatcher
+
+    store = TrajectoryStore(trajectory_file)
+    pr_urls = sorted({r.pr_url for r in store.load_all() if r.pr_url and r.pr_url.startswith("http")})
+    if not pr_urls:
+        console.print("[yellow]No remote PR/MR URLs found in trajectory log.[/yellow]")
+        return
+
+    watcher = RemoteCIWatcher()
+    table = Table(title=f"OpenRemedy Remote PR CI Watch ({len(pr_urls)} PR/MRs)")
+    table.add_column("PR / MR URL", style="cyan")
+    table.add_column("Branch", no_wrap=True)
+    table.add_column("CI State", no_wrap=True)
+    table.add_column("Failed Checks")
+
+    for url in pr_urls:
+        status = watcher.inspect_pr_url(
+            url,
+            github_token=github_token or "",
+            gitlab_token=gitlab_token or "",
+        )
+        if status is None:
+            table.add_row(url, "-", "skipped (missing token or unsupported URL)", "-")
+            continue
+        table.add_row(
+            status.pr_url,
+            status.branch or "-",
+            status.state.value,
+            ", ".join(status.failed_checks) or "-",
+        )
+    console.print(table)
+
+
 @app.command("export-dataset")
 def export_dataset(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--input"),

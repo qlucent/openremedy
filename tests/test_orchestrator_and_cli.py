@@ -132,7 +132,7 @@ def test_cli_plan_and_detect_commands() -> None:
     runner = CliRunner()
     res_ver = runner.invoke(app, ["version"])
     assert res_ver.exit_code == 0
-    assert "0.5.0" in res_ver.stdout
+    assert "0.6.0" in res_ver.stdout
 
     res_plan = runner.invoke(
         app,
