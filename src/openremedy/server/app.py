@@ -1,0 +1,131 @@
+"""FastAPI control-plane server with GitHub/GHE & GitLab webhooks, PR rate limiting, and Prometheus metrics."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from openremedy import __version__
+from openremedy.server.store import JobStore
+
+
+class EnqueueJobRequest(BaseModel):
+    repo_url: str
+    source: str = "api"
+    findings_count: int = 0
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+def create_app(
+    db_path: Path | None = None,
+    github_webhook_secret: str | None = None,
+    gitlab_webhook_token: str | None = None,
+    max_open_prs_per_repo: int = 3,
+) -> FastAPI:
+    store = JobStore(db_path or Path(os.getenv("OPENREMEDY_DB_PATH", "openremedy.db")))
+    gh_secret = github_webhook_secret if github_webhook_secret is not None else os.getenv("OPENREMEDY_GITHUB_WEBHOOK_SECRET")
+    gl_token = gitlab_webhook_token if gitlab_webhook_token is not None else os.getenv("OPENREMEDY_GITLAB_WEBHOOK_TOKEN")
+
+    app = FastAPI(title="OpenRemedy Control Plane", version=__version__)
+    app.state.store = store
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/metrics")
+    def metrics() -> Response:
+        return Response(
+            content=store.render_prometheus_metrics(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.post("/api/v1/jobs", status_code=202)
+    def enqueue_job(req: EnqueueJobRequest) -> dict[str, Any]:
+        open_prs = store.count_open_prs(req.repo_url)
+        if open_prs >= max_open_prs_per_repo:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Repository {req.repo_url} already has {open_prs} open remediation PR(s) (cap={max_open_prs_per_repo}).",
+            )
+        return store.enqueue_job(
+            repo_url=req.repo_url,
+            source=req.source,
+            findings_count=req.findings_count,
+            payload=req.payload,
+        )
+
+    @app.get("/api/v1/jobs")
+    def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
+        return store.list_jobs(limit=limit)
+
+    @app.get("/api/v1/jobs/{job_id}")
+    def get_job(job_id: str) -> dict[str, Any]:
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job
+
+    @app.post("/webhooks/github")
+    async def github_webhook(
+        request: Request,
+        x_github_event: str = Header(default="", alias="X-GitHub-Event"),
+        x_hub_signature_256: str = Header(default="", alias="X-Hub-Signature-256"),
+    ) -> dict[str, Any]:
+        raw_body = await request.body()
+        if gh_secret:
+            expected = "sha256=" + hmac.new(gh_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, x_hub_signature_256):
+                raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
+
+        data = await request.json()
+        repo_url = data.get("repository", {}).get("html_url") or data.get("repository", {}).get("full_name", "")
+
+        if x_github_event == "pull_request":
+            pr = data.get("pull_request", {})
+            pr_url = pr.get("html_url", "")
+            action = data.get("action", "")
+            if action == "closed" and pr_url:
+                outcome = "merged" if pr.get("merged") else "closed_rejected"
+                store.mark_pr_outcome(pr_url, outcome)
+                return {"handled": "pull_request", "pr_url": pr_url, "outcome": outcome}
+            return {"handled": "pull_request", "action": action}
+
+        if x_github_event in {"code_scanning_alert", "dependabot_alert"}:
+            action = data.get("action", "")
+            if action in {"created", "reopened", "appeared_in_branch"} and repo_url:
+                if store.count_open_prs(repo_url) >= max_open_prs_per_repo:
+                    return {"handled": x_github_event, "status": "rate_limited"}
+                job = store.enqueue_job(repo_url=repo_url, source=f"github:{x_github_event}", findings_count=1, payload=data)
+                return {"handled": x_github_event, "job_id": job["id"]}
+
+        return {"handled": x_github_event or "ignored"}
+
+    @app.post("/webhooks/gitlab")
+    async def gitlab_webhook(
+        request: Request,
+        x_gitlab_event: str = Header(default="", alias="X-Gitlab-Event"),
+        x_gitlab_token: str = Header(default="", alias="X-Gitlab-Token"),
+    ) -> dict[str, Any]:
+        if gl_token and not hmac.compare_digest(gl_token, x_gitlab_token):
+            raise HTTPException(status_code=401, detail="Invalid GitLab webhook token")
+
+        data = await request.json()
+        if x_gitlab_event == "Merge Request Hook":
+            attrs = data.get("object_attributes", {})
+            mr_url = attrs.get("url", "")
+            state = str(attrs.get("state", "")).lower()
+            if mr_url and state in {"merged", "closed"}:
+                outcome = "merged" if state == "merged" else "closed_rejected"
+                store.mark_pr_outcome(mr_url, outcome)
+                return {"handled": "merge_request", "mr_url": mr_url, "outcome": outcome}
+
+        return {"handled": x_gitlab_event or "ignored"}
+
+    return app

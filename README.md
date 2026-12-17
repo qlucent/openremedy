@@ -78,7 +78,10 @@ flowchart TD
 
 ---
 
-## Key Features (`v0.4`)
+## Key Features (`v0.5`)
+
+- **Enterprise Control-Plane Server (`openremedy serve`):** FastAPI server with HMAC-verified GitHub/GHE & GitLab webhooks, SQLite job queue, persistent per-repo open-PR rate limiting (`429`), post-merge closure verifier (`core/closure.py`), and Prometheus `/metrics` (MTTR, merge rate, open PRs, VEX suppressions).
+- **Hardened Ephemeral Sandboxes:** Supports `LocalSandbox`, `DockerSandbox`, and `KubernetesSandbox` (`batch/v1` Jobs with `runAsNonRoot`, `automountServiceAccountToken: false`, `drop: ["ALL"]`, resource limits).
 
 - **Scanner-Agnostic Ingestion:** Native **SARIF 2.1.0** (CodeQL, Semgrep, Snyk, Trivy SARIF), **Trivy JSON** (filesystem SCA, container OS packages, Dockerfile misconfigs), **Semgrep JSON**, **Anchore Grype JSON**, and **Checkov JSON** (Terraform & Kubernetes IaC).
 - **Smart Deduplication, VEX & Reachability Prioritization:** Collapses duplicate alerts, suppresses `not_affected` / `fixed` CVEs via **OpenVEX** and **CycloneDX VEX** (`--vex`) with full audit trails, weights static reachability (`--skip-unreachable`), and groups N findings into **1 clean PR per FixUnit**.

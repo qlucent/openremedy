@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openremedy"
-version = "0.4.0"
+version = "0.5.0"
 description = "Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane (Packages, Containers, Code)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -52,6 +52,7 @@ dev = [
     "ruff>=0.6.0",
     "mypy>=1.11.0",
     "types-PyYAML>=6.0.12",
+    "fastapi>=0.115.0",
 ]
 server = [
     "fastapi>=0.115.0",
@@ -80,6 +81,7 @@ llm_agent = "openremedy.plugins.fixers.llm_agent:LLMAgentFixer"
 
 [project.entry-points."openremedy.sandboxes"]
 docker = "openremedy.plugins.sandboxes.docker:DockerSandbox"
+kubernetes = "openremedy.plugins.sandboxes.kubernetes:KubernetesSandbox"
 local = "openremedy.plugins.sandboxes.local:LocalSandbox"
 
 [project.entry-points."openremedy.scm"]

@@ -278,6 +278,22 @@ def remediate(
         raise typer.Exit(code=2)
 
 
+@app.command("serve")
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
+    port: int = typer.Option(8080, "--port", help="Bind port"),
+    db_path: Path = typer.Option(Path("openremedy.db"), "--db", help="SQLite job store path"),
+    max_open_prs: int = typer.Option(3, "--max-open-prs-per-repo", help="Per-repo open PR cap"),
+) -> None:
+    """Start the OpenRemedy control-plane HTTP server (webhooks, job API, Prometheus /metrics)."""
+    import uvicorn
+
+    from openremedy.server.app import create_app
+
+    api = create_app(db_path=db_path, max_open_prs_per_repo=max_open_prs)
+    uvicorn.run(api, host=host, port=port)
+
+
 @app.command("sync-feedback")
 def sync_feedback_cmd(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
