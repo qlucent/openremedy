@@ -27,6 +27,7 @@ def build_attestation(
     patch: PatchProposal,
     verification: VerificationResult,
     pr_url: str | None = None,
+    poc_verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an in-toto Statement v1 proof-of-closure attestation for a verified patch."""
     pre_findings = [
@@ -41,6 +42,31 @@ def build_attestation(
     ]
     pre_findings_canonical = json.dumps(pre_findings, sort_keys=True, separators=(",", ":"))
 
+    predicate: dict[str, Any] = {
+        "tool": "openremedy",
+        "toolVersion": __version__,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "fixUnitId": fix_unit.id,
+        "repoUrl": fix_unit.repo_url,
+        "domain": fix_unit.domain.value,
+        "fixerUsed": patch.fixer_name,
+        "modelName": patch.model_name,
+        "targetFiles": list(fix_unit.target_files),
+        "preFindings": pre_findings,
+        "preFindingsDigest": {"sha256": sha256_hex(pre_findings_canonical)},
+        "verification": {
+            "passed": verification.passed,
+            "policyGuardPassed": verification.policy_passed,
+            "buildPassed": verification.build_passed,
+            "testsPassed": verification.tests_passed,
+            "rescanCleared": verification.rescan_cleared,
+            "durationSeconds": verification.duration_seconds,
+        },
+        "prUrl": pr_url,
+    }
+    if poc_verification is not None:
+        predicate["pocVerification"] = poc_verification
+
     return {
         "_type": IN_TOTO_STATEMENT_TYPE,
         "subject": [
@@ -50,28 +76,7 @@ def build_attestation(
             }
         ],
         "predicateType": OPENREMEDY_PREDICATE_TYPE,
-        "predicate": {
-            "tool": "openremedy",
-            "toolVersion": __version__,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "fixUnitId": fix_unit.id,
-            "repoUrl": fix_unit.repo_url,
-            "domain": fix_unit.domain.value,
-            "fixerUsed": patch.fixer_name,
-            "modelName": patch.model_name,
-            "targetFiles": list(fix_unit.target_files),
-            "preFindings": pre_findings,
-            "preFindingsDigest": {"sha256": sha256_hex(pre_findings_canonical)},
-            "verification": {
-                "passed": verification.passed,
-                "policyGuardPassed": verification.policy_passed,
-                "buildPassed": verification.build_passed,
-                "testsPassed": verification.tests_passed,
-                "rescanCleared": verification.rescan_cleared,
-                "durationSeconds": verification.duration_seconds,
-            },
-            "prUrl": pr_url,
-        },
+        "predicate": predicate,
     }
 
 
@@ -127,9 +132,16 @@ def write_attestation(
     verification: VerificationResult,
     pr_url: str | None = None,
     signing_key: str | None = None,
+    poc_verification: dict[str, Any] | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    statement = build_attestation(fix_unit, patch, verification, pr_url=pr_url)
+    statement = build_attestation(
+        fix_unit,
+        patch,
+        verification,
+        pr_url=pr_url,
+        poc_verification=poc_verification,
+    )
     payload = sign_attestation(statement, signing_key) if signing_key else statement
     out_path = output_dir / f"{fix_unit.id}.attestation.json"
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

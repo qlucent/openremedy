@@ -176,6 +176,7 @@ def remediate(
     ),
     govulncheck: Path | None = typer.Option(None, "--govulncheck", help="Optional `govulncheck -json` report"),
     skip_unreachable: bool = typer.Option(False, "--skip-unreachable", help="Skip proven-unreachable findings"),
+    verify_poc: bool = typer.Option(False, "--verify-poc", help="Enable PoC-first exploit verification for SAST patches"),
     sandbox: str = typer.Option("local", "--sandbox", help="Verification sandbox: 'docker' or 'local'"),
     enable_llm: bool = typer.Option(False, "--enable-llm", help="Enable OpenAI-compatible LLM agent fixer"),
     llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="vLLM / Ollama / OpenAI base URL"),
@@ -268,6 +269,7 @@ def remediate(
             dry_run=dry_run,
             skip_unfixed_packages=policy_cfg.skip_unfixed_packages,
             skip_unreachable=skip_unreachable or policy_cfg.skip_unreachable,
+            verify_poc=verify_poc,
         ),
     )
 

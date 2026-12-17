@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from openremedy.core.models import (
     TrajectoryRecord,
     TrajectoryStep,
 )
+from openremedy.core.poc_verifier import PoCVerifier, SecurityPoC
 from openremedy.core.vex import VexStatement, apply_vex_filter
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin, SCMPlugin
@@ -36,6 +38,7 @@ class OrchestratorConfig:
     draft_pr: bool = False
     skip_unfixed_packages: bool = True
     skip_unreachable: bool = False
+    verify_poc: bool = False
 
 
 class RemediationOrchestrator:
@@ -51,6 +54,7 @@ class RemediationOrchestrator:
         vex_statements: list[VexStatement] | None = None,
         policy_config: OpenRemedyConfig | None = None,
         config: OrchestratorConfig | None = None,
+        poc_provider: Callable[[FixUnit, Path], SecurityPoC | None] | None = None,
     ) -> None:
         self.fixers = fixers
         self.sandbox = sandbox
@@ -60,6 +64,8 @@ class RemediationOrchestrator:
         self.vex_statements = vex_statements or []
         self.policy_config = policy_config or OpenRemedyConfig()
         self.config = config or OrchestratorConfig()
+        self.poc_provider = poc_provider
+        self.poc_verifier = PoCVerifier()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
         filtered = apply_vex_filter(findings, self.vex_statements)
@@ -242,6 +248,37 @@ class RemediationOrchestrator:
                     failure_reasons.append("build_failed")
                 if not verification.tests_passed:
                     failure_reasons.append("tests_failed")
+
+                if verification.passed and self.config.verify_poc and unit.domain == Domain.CODE and self.poc_provider:
+                    poc = self.poc_provider(unit, workspace_dir)
+                    if poc is not None:
+                        poc_res = self.poc_verifier.verify(workspace_dir, poc, patch)
+                        steps.append(
+                            TrajectoryStep(
+                                step=3,
+                                action="verify_poc",
+                                input_summary=poc.test_path,
+                                output_summary=(
+                                    "PoC reproduced & blocked"
+                                    if poc_res.passed
+                                    else f"PoC failed (reproduced={poc_res.reproduced_vulnerable}, blocked={poc_res.blocked_after_patch})"
+                                ),
+                                passed=poc_res.passed,
+                            )
+                        )
+                        if not poc_res.passed:
+                            verification = verification.model_copy(
+                                update={
+                                    "passed": False,
+                                    "tests_passed": False,
+                                    "test_output": (
+                                        f"{verification.test_output}\n[PoC Verification Failed]\n"
+                                        f"{poc_res.post_patch_output or poc_res.pre_patch_output}"
+                                    ).strip(),
+                                }
+                            )
+                            last_verification = verification
+                            failure_reasons.append("poc_verification_failed")
 
                 if verification.passed:
                     pr_url = self.scm.create_or_update_pr(
