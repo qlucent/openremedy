@@ -8,7 +8,7 @@ on:
       targets:
         description: "Comma-separated target names from benchmarks/live-targets.yaml"
         required: false
-        default: "terragoat,kubernetes-goat,pygoat,webgoat"
+        default: "terragoat,kubernetes-goat,pygoat,nodegoat"
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
       - name: Run Real-Scanner Live Benchmarks
         shell: bash
         env:
-          INPUT_TARGETS: ${{ github.event.inputs.targets || 'terragoat,kubernetes-goat,pygoat,webgoat' }}
+          INPUT_TARGETS: ${{ github.event.inputs.targets || 'terragoat,kubernetes-goat,pygoat,nodegoat' }}
         run: |
           ARGS=()
           IFS=',' read -ra TARGET_LIST <<< "$INPUT_TARGETS"

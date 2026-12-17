@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
+from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin
 from openremedy.plugins.sandboxes.local import apply_edits
 from openremedy.plugins.scanners.checkov import CheckovScanner
@@ -211,15 +212,21 @@ class LiveBenchmarkRunner:
                     dry_run=True,
                 ),
             )
-            outcomes = orch.run(pre_filtered, workspace_dir=scan_dir)
+            fix_units = orch.plan(pre_filtered)
+            eco_profile = detect_ecosystem(scan_dir)
 
             verified = 0
             failed = 0
-            for o in outcomes:
-                if o.status in {"dry_run_verified", "pr_opened"} and o.patch is not None:
+            for unit in fix_units:
+                if verified >= target.max_prs:
+                    break
+                outcome = orch.remediate_unit(unit, workspace_dir=scan_dir, ecosystem_profile=eco_profile)
+                if outcome.status in {"dry_run_verified", "pr_opened"} and outcome.patch is not None:
                     verified += 1
-                    apply_edits(scan_dir, o.patch)
-                elif o.status == "failed":
+                    # Apply immediately so subsequent FixUnits touching the same manifest
+                    # (e.g. multiple packages in requirements.txt) accumulate cleanly.
+                    apply_edits(scan_dir, outcome.patch)
+                elif outcome.status == "failed":
                     failed += 1
 
             post_findings: list[Finding] = []

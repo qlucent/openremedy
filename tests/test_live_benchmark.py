@@ -31,7 +31,7 @@ def test_live_benchmark_runner_computes_real_pre_post_delta(tmp_path: Path) -> N
     # Prepare a local vulnerable checkout with requirements.txt + Terraform S3 bucket
     repo = tmp_path / "sample-target"
     repo.mkdir()
-    (repo / "requirements.txt").write_text("urllib3==1.26.5\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("urllib3==1.26.5\nrequests==2.28.0\n", encoding="utf-8")
     (repo / "test_smoke.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     (repo / "main.tf").write_text(
         'resource "aws_s3_bucket" "data" {\n  bucket = "demo"\n  acl = "public-read"\n}\n',
@@ -53,6 +53,21 @@ def test_live_benchmark_runner_computes_real_pre_post_delta(tmp_path: Path) -> N
                         package_name="urllib3",
                         installed_version="1.26.5",
                         fixed_version="2.2.2",
+                        ecosystem="pip",
+                        manifest_path="requirements.txt",
+                    )
+                )
+            if "requests==2.28.0" in req:
+                found.append(
+                    Finding(
+                        scanner="trivy",
+                        domain=Domain.PACKAGE,
+                        severity=Severity.HIGH,
+                        cve_id="CVE-2024-35195",
+                        title="requests vuln",
+                        package_name="requests",
+                        installed_version="2.28.0",
+                        fixed_version="2.32.3",
                         ecosystem="pip",
                         manifest_path="requirements.txt",
                     )
@@ -91,11 +106,11 @@ def test_live_benchmark_runner_computes_real_pre_post_delta(tmp_path: Path) -> N
         ]
     )
 
-    assert report.total_pre_findings == 2
+    assert report.total_pre_findings == 3
     assert report.total_post_findings == 0
-    assert report.total_eliminated == 2
+    assert report.total_eliminated == 3
     assert report.overall_reduction_pct == 100.0
-    assert report.total_verified_patches == 2
+    assert report.total_verified_patches == 3
 
     md = render_live_markdown_summary(report)
     assert "| `local-mixed` |" in md

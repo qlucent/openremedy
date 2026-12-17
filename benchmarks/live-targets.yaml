@@ -26,12 +26,12 @@ targets:
     max_prs: 100
     description: "Real Python/Django vulnerable dependencies"
 
-  - name: dvna
-    repo_url: https://github.com/appsecco/dvna.git
+  - name: nodegoat
+    repo_url: https://github.com/OWASP/NodeGoat.git
     ref: master
     scanners: [trivy]
-    max_prs: 50
-    description: "Real Node.js Express vulnerable npm packages"
+    max_prs: 100
+    description: "Real Node.js Express vulnerable npm packages (package.json)"
 
   - name: webgoat
     repo_url: https://github.com/WebGoat/WebGoat.git
