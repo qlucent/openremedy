@@ -294,6 +294,28 @@ def serve(
     uvicorn.run(api, host=host, port=port)
 
 
+@app.command("worker")
+def run_worker(
+    db_path: Path = typer.Option(Path("openremedy.db"), "--db", help="SQLite job store path"),
+    poll_interval: float = typer.Option(5.0, "--poll-interval", help="Polling interval in seconds"),
+    once: bool = typer.Option(False, "--once", help="Process a single queued job and exit"),
+) -> None:
+    """Run the OpenRemedy background worker processing queued remediation jobs."""
+    from openremedy.server.store import JobStore
+    from openremedy.server.worker import RemediationWorker
+
+    worker = RemediationWorker(store=JobStore(db_path), poll_interval=poll_interval)
+    if once:
+        res = worker.run_once()
+        if res is None:
+            console.print("[yellow]No queued jobs found.[/yellow]")
+        else:
+            console.print(f"[green]Processed {res['id']} -> {res['status']} ({res['prs_opened']} PR/patch(es))[/green]")
+        return
+    console.print(f"[cyan]OpenRemedy worker polling {db_path} every {poll_interval}s...[/cyan]")
+    worker.run_forever()
+
+
 @app.command("sync-feedback")
 def sync_feedback_cmd(
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),

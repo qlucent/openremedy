@@ -85,6 +85,49 @@ class JobStore:
             ).fetchall()
         return [_row_to_job(r) for r in rows]
 
+    def claim_next_job(self) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued job and transition it to `running`."""
+        conn = self._connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM remediation_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            job_id = str(row["id"])
+            conn.execute(
+                "UPDATE remediation_jobs SET status = 'running' WHERE id = ? AND status = 'queued'",
+                (job_id,),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+        return self.get_job(job_id)
+
+    def requeue_stale_running_jobs(self, stale_seconds: int = 600) -> int:
+        """Requeue jobs stuck in `running` longer than `stale_seconds` for crash recovery."""
+        now = datetime.now(UTC)
+        requeued = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at FROM remediation_jobs WHERE status = 'running'"
+            ).fetchall()
+            for r in rows:
+                age = (now - datetime.fromisoformat(r["created_at"])).total_seconds()
+                if age >= stale_seconds:
+                    conn.execute(
+                        "UPDATE remediation_jobs SET status = 'queued' WHERE id = ?",
+                        (r["id"],),
+                    )
+                    requeued += 1
+        return requeued
+
     def update_job(
         self,
         job_id: str,
