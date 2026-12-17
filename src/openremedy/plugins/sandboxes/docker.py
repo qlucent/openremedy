@@ -26,12 +26,16 @@ class DockerSandbox:
         memory_limit: str = "2g",
         cpu_limit: str = "2",
         pids_limit: int = 256,
+        sync_lockfiles: bool = False,
+        run_rescan: bool = False,
     ) -> None:
         self.policy_guard = policy_guard or PatchPolicyGuard()
         self.timeout_seconds = timeout_seconds
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
+        self.sync_lockfiles = sync_lockfiles
+        self.run_rescan = run_rescan
 
     def verify(
         self,
@@ -75,6 +79,19 @@ class DockerSandbox:
             build_cmd = ecosystem_profile.get("build_cmd") or "true"
             test_cmd = ecosystem_profile.get("test_cmd") or "true"
 
+            if self.sync_lockfiles and fix_unit.domain == Domain.PACKAGE:
+                lock_cmd = ecosystem_profile.get("lockfile_sync_cmd")
+                if lock_cmd:
+                    lock_ok, lock_out = self._run_in_container(image, temp_ws, lock_cmd, "bridge")
+                    if not lock_ok:
+                        return VerificationResult(
+                            passed=False,
+                            policy_passed=True,
+                            build_passed=False,
+                            build_output=f"Lockfile sync failed:\n{lock_out}",
+                            duration_seconds=round(time.monotonic() - start, 2),
+                        )
+
             build_ok, build_out = self._run_in_container(image, temp_ws, build_cmd, network_mode)
             if not build_ok:
                 return VerificationResult(
@@ -86,14 +103,22 @@ class DockerSandbox:
                 )
 
             tests_ok, test_out = self._run_in_container(image, temp_ws, test_cmd, "none")
+            rescan_ok = True
+            rescan_out = ""
+            if tests_ok and self.run_rescan:
+                rescan_cmd = ecosystem_profile.get("rescan_commands", {}).get(fix_unit.domain.value)
+                if rescan_cmd:
+                    rescan_ok, rescan_out = self._run_in_container(image, temp_ws, rescan_cmd, "none")
+
             return VerificationResult(
-                passed=build_ok and tests_ok,
+                passed=build_ok and tests_ok and rescan_ok,
                 policy_passed=True,
                 build_passed=build_ok,
                 tests_passed=tests_ok,
-                rescan_cleared=build_ok and tests_ok,
+                rescan_cleared=rescan_ok,
                 build_output=build_out,
                 test_output=test_out,
+                rescan_output=rescan_out,
                 duration_seconds=round(time.monotonic() - start, 2),
             )
 
