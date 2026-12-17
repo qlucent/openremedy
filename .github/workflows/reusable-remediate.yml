@@ -1,0 +1,63 @@
+name: Reusable OpenRemedy Pipeline
+
+on:
+  workflow_call:
+    inputs:
+      trivy-report:
+        type: string
+        required: false
+        default: ""
+      sarif-report:
+        type: string
+        required: false
+        default: ""
+      checkov-report:
+        type: string
+        required: false
+        default: ""
+      vex-file:
+        type: string
+        required: false
+        default: ""
+      open-pr:
+        type: boolean
+        required: false
+        default: false
+      max-prs:
+        type: string
+        required: false
+        default: "3"
+
+permissions:
+  contents: write
+  pull-requests: write
+  security-events: read
+
+jobs:
+  remediate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+
+      - name: Run OpenRemedy
+        uses: qlucent/openremedy@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          trivy-report: ${{ inputs.trivy-report }}
+          sarif-report: ${{ inputs.sarif-report }}
+          checkov-report: ${{ inputs.checkov-report }}
+          vex-file: ${{ inputs.vex-file }}
+          open-pr: ${{ inputs.open-pr }}
+          max-prs: ${{ inputs.max-prs }}
+
+      - name: Upload trajectories & attestations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openremedy-evidence
+          path: |
+            trajectories/
+            .openremedy-patches/
+          if-no-files-found: ignore

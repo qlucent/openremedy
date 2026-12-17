@@ -1,0 +1,34 @@
+# Reusable GitLab CI template for scheduled or post-scan OpenRemedy auto-remediation.
+# Include in your .gitlab-ci.yml:
+#   include:
+#     - remote: "https://raw.githubusercontent.com/qlucent/openremedy/main/ci/gitlab-remediate.yml"
+
+.openremedy_remediate:
+  image: ghcr.io/qlucent/openremedy:latest
+  variables:
+    OPENREMEDY_TRIVY_REPORT: "trivy.json"
+    OPENREMEDY_SARIF_REPORT: ""
+    OPENREMEDY_CHECKOV_REPORT: ""
+    OPENREMEDY_VEX_FILE: ""
+    OPENREMEDY_MAX_PRS: "3"
+    OPENREMEDY_DRY_RUN: "true"
+  script:
+    - |
+      ARGS="remediate --repo . --sandbox local --max-prs ${OPENREMEDY_MAX_PRS} --summary-out openremedy-summary.md --json-out openremedy-outcomes.json"
+      [ -f "${OPENREMEDY_TRIVY_REPORT}" ] && ARGS="${ARGS} --trivy ${OPENREMEDY_TRIVY_REPORT}"
+      [ -n "${OPENREMEDY_SARIF_REPORT}" ] && [ -f "${OPENREMEDY_SARIF_REPORT}" ] && ARGS="${ARGS} --sarif ${OPENREMEDY_SARIF_REPORT}"
+      [ -n "${OPENREMEDY_CHECKOV_REPORT}" ] && [ -f "${OPENREMEDY_CHECKOV_REPORT}" ] && ARGS="${ARGS} --checkov ${OPENREMEDY_CHECKOV_REPORT}"
+      [ -n "${OPENREMEDY_VEX_FILE}" ] && [ -f "${OPENREMEDY_VEX_FILE}" ] && ARGS="${ARGS} --vex ${OPENREMEDY_VEX_FILE}"
+      if [ "${OPENREMEDY_DRY_RUN}" = "false" ]; then
+        ARGS="${ARGS} --open-pr --gitlab-project ${CI_PROJECT_PATH} --gitlab-url ${CI_SERVER_URL}"
+      else
+        ARGS="${ARGS} --dry-run"
+      fi
+      openremedy ${ARGS}
+  artifacts:
+    when: always
+    paths:
+      - openremedy-summary.md
+      - openremedy-outcomes.json
+      - trajectories/
+      - .openremedy-patches/

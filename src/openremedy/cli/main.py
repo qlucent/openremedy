@@ -169,6 +169,9 @@ def remediate(
     config_file: Path | None = typer.Option(None, "--config", help="Path to openremedy.yaml policy config"),
     trajectory_file: Path = typer.Option(Path("trajectories/runs.jsonl"), "--trajectory-file"),
     memory_file: Path | None = typer.Option(None, "--memory-file", help="Fix-Memory JSONL store for RAG"),
+    summary_out: Path | None = typer.Option(None, "--summary-out", help="Write Markdown CI job summary"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Write machine-readable JSON outcomes"),
+    fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
     policy_cfg = load_config(config_file, workspace_dir=repo)
@@ -240,6 +243,28 @@ def remediate(
     for o in outcomes:
         table.add_row(o.fix_unit.id, o.status, o.pr_url or "-", o.message)
     console.print(table)
+
+    if summary_out is not None:
+        summary_out.parent.mkdir(parents=True, exist_ok=True)
+        md_lines = [
+            "## OpenRemedy Remediation Summary\n",
+            "| FixUnit | Domain | Status | Output / PR | Details |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for o in outcomes:
+            md_lines.append(
+                f"| `{o.fix_unit.id}` | `{o.fix_unit.domain.value}` | `{o.status}` | {o.pr_url or '-'} | {o.message} |"
+            )
+        with summary_out.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(md_lines) + "\n")
+
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        payload = "[" + ",\n".join(o.model_dump_json() for o in outcomes) + "]\n"
+        json_out.write_text(payload, encoding="utf-8")
+
+    if fail_on_error and any(o.status == "failed" for o in outcomes):
+        raise typer.Exit(code=2)
 
 
 @app.command("export-dataset")

@@ -1,0 +1,82 @@
+name: "OpenRemedy Auto-Remediation"
+description: "Run verification-gated vulnerability remediation (SCA, Container, SAST, IaC) and open reviewed PRs."
+author: "qlucent"
+
+inputs:
+  repo-path:
+    description: "Path to repository checkout"
+    required: false
+    default: "."
+  trivy-report:
+    description: "Optional path to Trivy JSON report"
+    required: false
+    default: ""
+  sarif-report:
+    description: "Optional path to SARIF 2.1.0 report (CodeQL / Semgrep)"
+    required: false
+    default: ""
+  checkov-report:
+    description: "Optional path to Checkov JSON report"
+    required: false
+    default: ""
+  vex-file:
+    description: "Optional path to OpenVEX or CycloneDX VEX JSON"
+    required: false
+    default: ""
+  config-file:
+    description: "Optional path to openremedy.yaml policy config"
+    required: false
+    default: ""
+  enable-llm:
+    description: "Enable OpenAI-compatible LLM fixer for SAST / fallback"
+    required: false
+    default: "false"
+  llm-base-url:
+    description: "OpenAI-compatible base URL (Ollama / vLLM / API)"
+    required: false
+    default: ""
+  llm-model:
+    description: "Model name"
+    required: false
+    default: ""
+  open-pr:
+    description: "Open PRs instead of dry-run patch export"
+    required: false
+    default: "false"
+  max-prs:
+    description: "Maximum PRs per run"
+    required: false
+    default: "3"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install OpenRemedy
+      shell: bash
+      run: pip install --no-cache-dir "${{ github.action_path }}"
+
+    - name: Execute OpenRemedy
+      shell: bash
+      run: |
+        ARGS=(remediate --repo "${{ inputs.repo-path }}" --sandbox local --max-prs "${{ inputs.max-prs }}" --summary-out "${GITHUB_STEP_SUMMARY:-openremedy-summary.md}")
+        [ -n "${{ inputs.trivy-report }}" ] && ARGS+=(--trivy "${{ inputs.trivy-report }}")
+        [ -n "${{ inputs.sarif-report }}" ] && ARGS+=(--sarif "${{ inputs.sarif-report }}")
+        [ -n "${{ inputs.checkov-report }}" ] && ARGS+=(--checkov "${{ inputs.checkov-report }}")
+        [ -n "${{ inputs.vex-file }}" ] && ARGS+=(--vex "${{ inputs.vex-file }}")
+        [ -n "${{ inputs.config-file }}" ] && ARGS+=(--config "${{ inputs.config-file }}")
+        if [ "${{ inputs.enable-llm }}" = "true" ]; then
+          ARGS+=(--enable-llm)
+          [ -n "${{ inputs.llm-base-url }}" ] && ARGS+=(--llm-base-url "${{ inputs.llm-base-url }}")
+          [ -n "${{ inputs.llm-model }}" ] && ARGS+=(--llm-model "${{ inputs.llm-model }}")
+        fi
+        if [ "${{ inputs.open-pr }}" = "true" ]; then
+          ARGS+=(--open-pr --github-repo "${{ github.repository }}")
+        else
+          ARGS+=(--dry-run)
+        fi
+        openremedy "${ARGS[@]}"
