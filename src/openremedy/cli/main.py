@@ -159,6 +159,7 @@ def remediate(
     llm_model: str | None = typer.Option(None, "--llm-model", help="Model name"),
     llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort", help="none | low | medium | high"),
     llm_timeout: float = typer.Option(180.0, "--llm-timeout", help="LLM HTTP timeout in seconds"),
+    agent_mode: str = typer.Option("auto", "--agent-mode", help="LLM agent mode: auto | tools | single"),
     github_repo: str | None = typer.Option(None, "--github-repo", help="GitHub owner/repo for PR creation"),
     github_api_url: str | None = typer.Option(None, "--github-api-url", help="GitHub or GHE /api/v3 URL"),
     gitlab_project: str | None = typer.Option(None, "--gitlab-project", help="GitLab group/repo for MR creation"),
@@ -204,7 +205,12 @@ def remediate(
             timeout_seconds=llm_timeout,
             reasoning_effort=llm_reasoning_effort,
         )
-        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model, fix_memory=fix_memory)
+        fixers["llm_agent"] = LLMAgentFixer(
+            llm=llm,
+            model=llm_model,
+            fix_memory=fix_memory,
+            agent_mode=agent_mode,
+        )
 
     policy_guard = PatchPolicyGuard(policy_cfg.to_policy_config())
     verifier = DockerSandbox(policy_guard=policy_guard) if sandbox == "docker" else LocalSandbox(policy_guard=policy_guard)
@@ -292,6 +298,7 @@ def eval_benchmarks(
     llm_model: str | None = typer.Option(None, "--llm-model", help="Model name to evaluate"),
     llm_reasoning_effort: str | None = typer.Option(None, "--llm-reasoning-effort", help="none | low | medium | high"),
     llm_timeout: float = typer.Option(180.0, "--llm-timeout", help="LLM HTTP timeout in seconds"),
+    agent_mode: str = typer.Option("auto", "--agent-mode", help="LLM agent mode: auto | tools | single"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
     json_out: Path | None = typer.Option(None, "--json-out", help="Optional path to write JSON scorecard"),
     trajectory_file: Path | None = typer.Option(None, "--trajectory-file", help="Optional JSONL trajectory log"),
@@ -311,7 +318,7 @@ def eval_benchmarks(
             timeout_seconds=llm_timeout,
             reasoning_effort=llm_reasoning_effort,
         )
-        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model)
+        fixers["llm_agent"] = LLMAgentFixer(llm=llm, model=llm_model, agent_mode=agent_mode)
 
     verifier = DockerSandbox() if sandbox == "docker" else LocalSandbox()
     report = run_benchmark_suite(

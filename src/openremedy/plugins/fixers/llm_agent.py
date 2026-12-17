@@ -10,7 +10,24 @@ from openremedy.core.models import FileEdit, FixUnit, PatchProposal
 from openremedy.core.redactor import SecretRedactor
 from openremedy.plugins.base import LLMPlugin
 from openremedy.plugins.fixers.deterministic import make_unified_diff
+from openremedy.plugins.fixers.repo_tools import WorkspaceToolBelt
 from openremedy.telemetry.memory import FixMemoryStore
+
+TOOL_AGENT_SYSTEM_PROMPT = """You are OpenRemedy's repo-aware security remediation engineer.
+You can inspect the repository and apply surgical edits via JSON tool calls.
+
+AVAILABLE TOOLS (respond with ONLY one JSON object per turn):
+- {"tool": "list_files", "args": {"path": "."}}
+- {"tool": "read_file", "args": {"path": "rel/path", "start_line": 1, "end_line": 200}}
+- {"tool": "grep_search", "args": {"pattern": "regex", "path": "."}}
+- {"tool": "replace_in_file", "args": {"path": "rel/path", "old_str": "exact old code", "new_str": "exact new code"}}
+- {"tool": "finish", "args": {"summary": "Short PR title", "rationale": "Why this fixes the vulnerability"}}
+
+HARD RULES:
+1. Check imports and dependency manifests (e.g., go.mod, package.json, pom.xml) before referencing packages.
+2. NEVER add scanner suppressions (# nosec, // lgtm, nosemgrep, @SuppressWarnings, .trivyignore).
+3. NEVER delete tests or hardcode secrets / [REDACTED:...] strings.
+"""
 
 SYSTEM_PROMPT = """You are OpenRemedy's security remediation engineer.
 Your job is to fix the reported security vulnerability cleanly with minimal, idiomatic code changes.
@@ -45,11 +62,15 @@ class LLMAgentFixer:
         model: str | None = None,
         fix_memory: FixMemoryStore | None = None,
         redactor: SecretRedactor | None = None,
+        agent_mode: str = "single",
+        max_steps: int = 8,
     ) -> None:
         self.llm = llm
         self.model = model
         self.fix_memory = fix_memory
         self.redactor = redactor or SecretRedactor(redact_pii=True)
+        self.agent_mode = agent_mode  # "single" | "tools" | "auto"
+        self.max_steps = max_steps
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
         # LLM agent edits source/manifest/Dockerfile files; skip binary-only image units without files
@@ -62,6 +83,80 @@ class LLMAgentFixer:
         feedback: str | None = None,
     ) -> PatchProposal | None:
         file_contexts = _load_target_files(workspace_dir, fix_unit.target_files)
+        use_tools = self.agent_mode == "tools" or (
+            self.agent_mode == "auto"
+            and (len(fix_unit.target_files) > 1 or any(len(c.splitlines()) > 150 for c in file_contexts.values()))
+        )
+        if use_tools:
+            return self._propose_with_tools(fix_unit, workspace_dir, feedback)
+        return self._propose_single_shot(fix_unit, workspace_dir, file_contexts, feedback)
+
+    def _propose_with_tools(
+        self,
+        fix_unit: FixUnit,
+        workspace_dir: Path,
+        feedback: str | None,
+    ) -> PatchProposal | None:
+        tools = WorkspaceToolBelt(workspace_dir, redactor=self.redactor)
+        memory_block = ""
+        if self.fix_memory is not None:
+            refs = self.fix_memory.search_for_unit(fix_unit, top_k=3)
+            memory_block = self.redactor.redact(FixMemoryStore.format_for_prompt(refs)).redacted_text
+        safe_feedback = self.redactor.redact(feedback).redacted_text if feedback else None
+
+        initial_user = self.redactor.redact(
+            _build_user_prompt(fix_unit, {}, safe_feedback, memory_block=memory_block)
+            + f"\nTarget files to inspect: {', '.join(fix_unit.target_files)}\n"
+        ).redacted_text
+
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": TOOL_AGENT_SYSTEM_PROMPT},
+            {"role": "user", "content": initial_user},
+        ]
+        summary = fix_unit.summary
+        rationale = ""
+
+        for _ in range(self.max_steps):
+            try:
+                raw = self.llm.chat(messages=messages, model=self.model, temperature=0.0)
+            except Exception:
+                return None
+            parsed = _extract_json_payload(raw)
+            if not parsed or "tool" not in parsed:
+                break
+
+            tool_name = str(parsed["tool"])
+            args = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
+            if tool_name == "finish":
+                summary = str(args.get("summary") or summary)
+                rationale = str(args.get("rationale") or rationale)
+                break
+
+            result = tools.dispatch(tool_name, args)
+            messages.append({"role": "assistant", "content": raw})
+            messages.append({"role": "user", "content": f"Tool result ({tool_name}):\n{result}"})
+
+        edits, diff = tools.build_edits_and_diff()
+        if not edits:
+            return None
+        return PatchProposal(
+            fix_unit_id=fix_unit.id,
+            fixer_name=self.name,
+            summary=summary,
+            diff=diff,
+            edits=edits,
+            rationale=rationale,
+            model_name=self.model or getattr(self.llm, "default_model", None),
+            confidence=0.82,
+        )
+
+    def _propose_single_shot(
+        self,
+        fix_unit: FixUnit,
+        workspace_dir: Path,
+        file_contexts: dict[str, str],
+        feedback: str | None,
+    ) -> PatchProposal | None:
         redacted_contexts = {
             path: self.redactor.redact(content).redacted_text
             for path, content in file_contexts.items()
