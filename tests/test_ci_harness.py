@@ -28,6 +28,7 @@ def test_ci_templates_are_valid_yaml() -> None:
         ".github/workflows/ci.yml",
         ".github/workflows/reusable-remediate.yml",
         ".github/workflows/release.yml",
+        ".github/workflows/benchmark-live.yml",
         "ci/gitlab-remediate.yml",
     ):
         parsed = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))

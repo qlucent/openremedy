@@ -6,10 +6,11 @@
 *Packages (SCA) · Containers · Code (SAST) · Infrastructure-as-Code (IaC)*
 
 [![CI](https://github.com/qlucent/openremedy/actions/workflows/ci.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/ci.yml)
+[![Live Benchmarks](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
-[Architecture](#architecture--end-to-end-flow) · [Capabilities](#capabilities-at-a-glance) · [Quick Start](#quick-start) · [Policy-as-Code](#policy-as-code) · [CI/CD Pipelines](#cicd-pipeline-harness) · [Benchmarks](#benchmarks--local-llm-evaluation) · [CLI Reference](#cli-reference)
+[Architecture](#architecture--end-to-end-flow) · [Capabilities](#capabilities-at-a-glance) · [Quick Start](#quick-start) · [Policy-as-Code](#policy-as-code) · [CI/CD Pipelines](#cicd-pipeline-harness) · [Benchmarks](#benchmarks--real-world-evaluation) · [CLI Reference](#cli-reference)
 
 </div>
 
@@ -19,10 +20,10 @@
 
 Security teams already have plenty of scanners (**Trivy, CodeQL, Semgrep, Anchore Grype, Checkov**), yet patching vulnerabilities at scale remains manual. **OpenRemedy** closes the scan-to-PR gap safely:
 
-1. **Reduces noise first** — deduplicates overlapping scanners, suppresses `not_affected`/`fixed` CVEs via **OpenVEX / CycloneDX VEX**, and prioritizes by severity, KEV, EPSS, runtime exposure, and static reachability.
-2. **Deterministic before AI** — handles mechanical upgrades (manifests, transitive overrides, Dockerfiles, Terraform, Kubernetes, Semgrep autofix, OpenRewrite, Copacetic) with zero LLM calls, escalating only complex SAST or breaking fixes to a **workspace-jailed LLM agent** (local Ollama/vLLM or API).
-3. **Verifies before every PR** — runs secret/PII redaction, anti-cheat diff checks, isolated build/test sandboxes, and pre/post regression deltas, then attaches an **in-toto Statement v1** proof-of-closure attestation.
-4. **Never auto-merges** — opens review-ready (or auto-drafted) PRs/MRs with `CODEOWNERS` reviewers and learns continuously from merged PRs via **Fix-Memory RAG** and **SFT / DPO / RLVR** trajectory exports.
+1. **Reduces noise first** — deduplicates overlapping scanners, analyzes static import & `govulncheck` call-graph **reachability**, suppresses `not_affected`/`fixed` CVEs via **OpenVEX / CycloneDX VEX**, and prioritizes by severity, KEV, EPSS, runtime exposure, and service ownership.
+2. **Deterministic before AI** — handles mechanical upgrades (Maven parent POM `<properties>`, `pyproject.toml`, Node/pnpm monorepo workspace overrides, `go.mod`, Dockerfiles, Terraform, Kubernetes, Semgrep autofix, OpenRewrite, Copacetic) with zero LLM calls, escalating only complex SAST or breaking fixes to a **workspace-jailed LLM agent** (local Ollama/vLLM or API).
+3. **Verifies before every PR** — runs secret/PII redaction, anti-cheat diff checks, isolated build/test sandboxes (with private mirror & custom CA support), optional **PoC-first exploit verification**, and pre/post regression deltas, then attaches an **in-toto Statement v1** proof-of-closure attestation.
+4. **Operates & learns end-to-end** — executes queued jobs via background workers with short-lived **GitHub App installation tokens**, monitors remote PR CI checks (`watch-prs`), routes tickets/SLA alerts to **Jira & Slack**, turns human PR rejections into durable **OpenVEX** statements, and feeds **Fix-Memory RAG** + **SFT / DPO / RLVR** fine-tuning exports.
 
 ---
 
@@ -30,16 +31,17 @@ Security teams already have plenty of scanners (**Trivy, CodeQL, Semgrep, Anchor
 
 ```mermaid
 flowchart TD
-    subgraph S1["1 · Ingest, VEX & Governance"]
+    subgraph S1["1 · Ingest, Reachability, VEX & Ownership"]
         SC["Scanners: SARIF · Trivy · Semgrep · Grype · Checkov"]
-        VEX["VEX & Reachability Filter"]
-        POL["Policy-as-Code · Semver · CODEOWNERS"]
-        GRP["Deduplicator & Strategy Router"]
-        SC --> VEX --> POL --> GRP
+        REACH["Static AST & govulncheck Reachability"]
+        VEX["OpenVEX / CycloneDX Filter"]
+        OWN["Ownership Graph: OCI · Backstage · asset-map · CODEOWNERS"]
+        GRP["Policy-as-Code · Semver · Deduplicator & Router"]
+        SC --> REACH --> VEX --> OWN --> GRP
     end
 
     subgraph S2["2 · Layered Remediation Engines"]
-        DET["Deterministic SCA & Transitive Overrides"]
+        DET["Deterministic SCA & Monorepo Parent POM / Workspaces"]
         INFRA["Dockerfile · IaC · Renovate · Copacetic"]
         AST["AST Codemods: Semgrep Autofix · OpenRewrite"]
         RED["Secret & PII Redaction Gate"]
@@ -52,29 +54,30 @@ flowchart TD
         MEM -.->|"Top-K Past Fixes"| AGT
     end
 
-    subgraph S3["3 · Sandboxed Verification & Attestation"]
+    subgraph S3["3 · Sandboxed Verification, PoC & Attestation"]
         GUARD["Anti-Cheat & Secret-Leak Guard"]
-        SBX["Local · Docker · Kubernetes Job Sandbox"]
-        DELTA["Pre/Post Scanner Delta Check"]
-        ATT["in-toto v1 Proof-of-Closure"]
+        SBX["Local · Docker · K8s Job Sandbox (+ Private Mirrors/CA)"]
+        POC["PoC-First SAST Verifier & Pre/Post Scanner Delta"]
+        ATT["in-toto v1 Proof-of-Closure Attestation"]
         DET --> GUARD
         INFRA --> GUARD
         AST --> GUARD
         AGT --> GUARD
-        GUARD --> SBX --> DELTA --> ATT
+        GUARD --> SBX --> POC --> ATT
         GUARD -->|"Policy Feedback"| AGT
-        SBX -->|"Build / Test Feedback"| AGT
+        SBX -->|"Build / Test / PoC Feedback"| AGT
     end
 
-    subgraph S4["4 · Delivery, Control Plane & Learning"]
-        SCM["GitHub / GHE PR · GitLab MR · CI Actions"]
-        SRV["FastAPI Control Plane & Prometheus /metrics"]
-        CLOSE["Post-Merge Closure & sync-feedback"]
-        TRJ["Redacted TrajectoryStore: SFT · DPO · RLVR"]
+    subgraph S4["4 · Delivery, Control Plane & Continuous Learning"]
+        SCM["GitHub App / GHE PR · GitLab MR · CI Actions"]
+        SRV["FastAPI Control Plane · Background Worker · /metrics"]
+        OPS["Remote CI Watcher · Jira & Slack SLA Hooks"]
+        LEARN["sync-feedback · Rejection-to-OpenVEX · SFT/DPO/RLVR"]
         ATT --> SCM
         SCM --> SRV
-        SCM --> CLOSE --> TRJ
-        TRJ -->|"Promote Verified Fixes"| MEM
+        SCM --> OPS --> LEARN
+        LEARN -->|"Promote Verified Fixes"| MEM
+        LEARN -.->|"Durable VEX"| VEX
     end
 ```
 
@@ -83,11 +86,11 @@ flowchart TD
 
 | Stage | Modules | Responsibility |
 | :--- | :--- | :--- |
-| **1. Ingest & Triage** | `plugins/scanners/{sarif,trivy,semgrep,grype,checkov}.py`<br>`core/{vex,config,codeowners,grouper}.py` | Normalizes findings, applies OpenVEX/CycloneDX VEX suppression, weights reachability/KEV/EPSS, enforces `openremedy.yaml` & semver rules, resolves `CODEOWNERS`, and groups N findings into 1 `FixUnit` per PR. |
-| **2. Propose Patch** | `plugins/fixers/{deterministic,dockerfile,iac,semgrep_autofix,openrewrite,renovate,copacetic,llm_agent,repo_tools}.py`<br>`core/redactor.py` | Runs deterministic & AST fixers first (including transitive dependency overrides). Scrubs secrets/PII before calling the multi-turn repo-aware LLM agent enriched by `FixMemoryStore`. |
-| **3. Verify & Attest** | `core/{policy,verifier}.py`<br>`ecosystems/detector.py`<br>`plugins/sandboxes/{local,docker,kubernetes}.py`<br>`telemetry/attestation.py` | Enforces anti-cheat & secret-leak diff policies, executes build/test/rescan inside isolated sandboxes, blocks new High/Critical regressions, retries with structured feedback, and writes `in-toto` Statement v1 attestations. |
-| **4. Deliver & Operate** | `plugins/scm/{github,gitlab,local_git}.py`<br>`server/{app,store}.py`, `core/closure.py`<br>`action.yml`, `ci/gitlab-remediate.yml` | Opens PRs/MRs, runs in GitHub/GHE Actions, GitLab CI, or containerized pipelines, and serves signed webhooks, persistent PR rate limits, post-merge closure checks, and Prometheus `/metrics`. |
-| **5. Learn & Evaluate** | `telemetry/{trajectory,memory,feedback}.py`<br>`core/evaluator.py` | Syncs human-edited merged PRs & review comments (`sync-feedback`), updates Fix-Memory RAG, exports SFT/DPO/RLVR datasets, and benchmarks models (`eval` & `eval-compare`). |
+| **1. Ingest & Triage** | `plugins/scanners/{sarif,trivy,semgrep,grype,checkov}.py`<br>`core/{reachability,vex,ownership,config,codeowners,grouper}.py` | Normalizes findings, computes Python/JS/TS/Java/Go AST & `govulncheck` reachability, applies OpenVEX/CycloneDX VEX suppression, resolves OCI/Backstage/asset-map/CODEOWNERS ownership, enforces `openremedy.yaml` & semver rules, and groups findings into 1 `FixUnit` per PR. |
+| **2. Propose Patch** | `plugins/fixers/{deterministic,dockerfile,iac,semgrep_autofix,openrewrite,renovate,copacetic,llm_agent,repo_tools}.py`<br>`core/redactor.py` | Runs deterministic & AST fixers first (Maven parent POM `<properties>`, `pyproject.toml`, Node/pnpm workspace overrides). Scrubs secrets/PII before calling the multi-turn repo-aware LLM agent enriched by `FixMemoryStore`. |
+| **3. Verify & Attest** | `core/{policy,verifier,poc_verifier}.py`<br>`ecosystems/detector.py`<br>`plugins/sandboxes/{local,docker,kubernetes}.py`<br>`telemetry/attestation.py` | Enforces anti-cheat & secret-leak diff policies, executes build/test/rescan in isolated sandboxes with custom CA & private registry mirrors, validates PoC exploit reproduction/mitigation, blocks High/Critical regressions, and emits `in-toto` Statement v1 attestations. |
+| **4. Deliver & Operate** | `plugins/scm/{github,gitlab,local_git}.py`, `core/{auth,ci_watcher,closure}.py`<br>`plugins/notifications/{jira,slack}.py`<br>`server/{app,store,worker}.py`<br>`action.yml`, `ci/gitlab-remediate.yml` | Authenticates via short-lived GitHub App tokens or file/env secret providers, opens PRs/MRs, processes queued jobs via `openremedy worker`, monitors remote CI checks (`watch-prs`), and drives Jira tickets & Slack SLA breach alerts. |
+| **5. Learn & Benchmark** | `telemetry/{trajectory,memory,feedback}.py`, `core/vex_generator.py`<br>`core/evaluator.py`, `benchmarks/{live_runner,patcheval}.py` | Syncs merged/rejected PR outcomes (`sync-feedback`), turns human rejections into OpenVEX v0.2.0 files, exports SFT/DPO/RLVR fine-tuning datasets, and benchmarks models across synthetic suites, live real-scanner OSS repos, and `PatchEval-Verified`. |
 
 </details>
 
@@ -99,19 +102,20 @@ flowchart TD
 
 | Security Domain | Supported Scanners | Deterministic / AST Fixers (0 GPUs) | Agentic Fallback |
 | :--- | :--- | :--- | :--- |
-| **Packages (SCA)** | Trivy, Grype, SARIF | Direct bumps + transitive overrides (`package.json` `overrides`, Maven `<dependencyManagement>`, `go.mod`, `requirements.txt`), Renovate, lockfile sync hooks | Breaking major upgrades & migrations |
+| **Packages (SCA)** | Trivy, Grype, SARIF | Direct bumps + monorepo support (Maven parent POM `<properties>`, `<dependencyManagement>`, `pyproject.toml`, Node/pnpm workspace `overrides`, `go.mod`, `requirements.txt`), Renovate, lockfile sync hooks | Breaking major upgrades & migrations |
 | **Containers** | Trivy, Grype | `DockerfileFixer` (`DS002` non-root `USER`, `DS005` `ADD`→`COPY`), Renovate, Project Copacetic (`copa`) OS layer patching | Multi-stage Dockerfile refactors |
-| **Code (SAST)** | CodeQL SARIF, Semgrep JSON/SARIF | `SemgrepAutofixFixer`, `OpenRewriteFixer` (Java/Maven recipes) | Workspace-jailed multi-turn `LLMAgentFixer` + Fix-Memory RAG |
+| **Code (SAST)** | CodeQL SARIF, Semgrep JSON/SARIF | `SemgrepAutofixFixer`, `OpenRewriteFixer` (Java/Maven recipes) | Workspace-jailed multi-turn `LLMAgentFixer` + Fix-Memory RAG + `PoCVerifier` |
 | **Infrastructure-as-Code** | Checkov JSON, Trivy Config | `IaCHardeningFixer` (Terraform S3/EBS, Kubernetes `securityContext`) | Complex HCL/YAML refactors |
 
-### Security & Governance Guardrails
+### Security, Auth & Governance Guardrails
 
 | Guardrail | Implementation |
 | :--- | :--- |
-| **Secret & PII Redaction** | Pre-LLM and pre-telemetry scrubbing of AWS/GitHub/GitLab/Slack/GCP keys, PEM private keys, JWTs, DB URL passwords, inline secrets, and emails (`core/redactor.py`). |
-| **Anti-Cheat Diff Policy** | Blocks `# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`, deleted test assertions, CI edits, hardcoded secrets, `[REDACTED:...]` corruption, and oversized diffs (`core/policy.py`). |
-| **Hardened Sandboxes** | `DockerSandbox` (`--cap-drop=ALL`, `--network=none` for SAST, CPU/RAM/PID limits) and `KubernetesSandbox` (`batch/v1` Jobs with `runAsNonRoot`, `automountServiceAccountToken: false`, `drop: ["ALL"]`). |
-| **Proof-of-Closure** | Emits **in-toto Statement v1** JSON attestations with SHA-256 pre-finding & patch-diff digests and optional DSSE HMAC-SHA256 signing (`telemetry/attestation.py`). |
+| **Zero-PAT Auth & Secrets** | `SecretProvider` abstraction (`EnvSecretProvider`, traversal-safe `FileSecretProvider` for K8s/Vault CSI mounts) + RS256 **GitHub App** short-lived installation token minting (`core/auth.py`). |
+| **Secret & PII Redaction** | Pre-LLM, pre-telemetry, and remote-CI-log scrubbing of AWS/GitHub/GitLab/Slack/GCP keys, PEM private keys, JWTs, DB URL passwords, inline secrets, and emails (`core/redactor.py`). |
+| **Anti-Cheat & PoC Guard** | Blocks `# nosec`, `// lgtm`, `nosemgrep`, `@SuppressWarnings`, `.trivyignore`, deleted test assertions, CI edits, hardcoded secrets, `[REDACTED:...]` corruption, and unsafe/egress PoC scripts (`core/policy.py`, `core/poc_verifier.py`). |
+| **Hardened Sandboxes** | `DockerSandbox` (`--cap-drop=ALL`, `--network=none` for SAST, CPU/RAM/PID limits) and `KubernetesSandbox` (`batch/v1` Jobs with `runAsNonRoot`, `automountServiceAccountToken: false`, `drop: ["ALL"]`), both supporting custom CA bundles and private mirrors (`PIP_INDEX_URL`, `NPM_CONFIG_REGISTRY`, `GOPROXY`). |
+| **Proof-of-Closure** | Emits **in-toto Statement v1** JSON attestations with SHA-256 pre-finding & patch-diff digests, optional PoC verification evidence, and DSSE HMAC-SHA256 signing (`telemetry/attestation.py`). |
 
 ---
 
@@ -123,15 +127,15 @@ flowchart TD
 pip install -e ".[dev,server]"   # Python 3.11+
 ```
 
-### 2. Plan & Run Deterministic Fixes (Zero GPUs)
+### 2. Plan with Reachability & VEX Filtering (Zero GPUs)
 
 ```bash
-# Preview deduplicated, VEX-filtered remediation plan
+# Preview deduplicated, reachability-analyzed, VEX-filtered remediation plan
 openremedy plan \
+  --repo ./benchmarks/python-pkg-cve \
   --trivy ./benchmarks/python-pkg-cve/trivy.json \
   --vex ./benchmarks/python-pkg-cve/vex.openvex.json \
-  --sarif ./benchmarks/python-sast-sqli/codeql.sarif \
-  --checkov ./benchmarks/terraform-iac-s3/checkov.json
+  --analyze-reachability
 
 # Run verification-gated remediation in dry-run mode
 openremedy remediate \
@@ -157,10 +161,14 @@ openremedy remediate \
   --dry-run
 ```
 
-### 4. Start the Control-Plane Server (Webhooks & Prometheus `/metrics`)
+### 4. Run the Control-Plane Server & Background Worker
 
 ```bash
-openremedy serve --host 127.0.0.1 --port 8080 --max-open-prs-per-repo 3
+# Terminal 1: FastAPI webhooks, job API & Prometheus /metrics
+openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db --max-open-prs-per-repo 3
+
+# Terminal 2: Background worker claiming & executing queued jobs
+openremedy worker --db openremedy.db --poll-interval 5
 ```
 
 ---
@@ -253,33 +261,32 @@ docker run --rm -v "$PWD:/workspace" \
 
 ---
 
-## Benchmarks & Local LLM Evaluation
+## Benchmarks & Real-World Evaluation
 
-### Methodology: How Test Data Is Collected & Verified
+OpenRemedy supports **three complementary benchmarking tiers**:
 
-The `benchmarks/` directory ships **11 self-contained vulnerable fixtures** across **Java, Python, Node.js, Go, Docker, Terraform, and Kubernetes**:
-
-- **SCA & Container (`trivy.json` + OpenVEX):** Realistic manifests (`pom.xml`, `package.json`, `go.mod`, `requirements.txt`, `Dockerfile`) paired with Trivy reports and `vex.openvex.json`.
-- **IaC (`checkov.json`):** Vulnerable Terraform (`main.tf`) and Kubernetes (`deployment.yaml`) manifests with Checkov findings.
-- **SAST (`codeql.sarif`):** Vulnerable source files paired with CodeQL SARIF 2.1.0 reports containing CWE tags, `security-severity`, exact line regions, and `codeFlows` taint paths.
-- **Verification:** Each fixture runs inside an isolated temporary workspace against `.remediate.yaml` checks (including live SQLite `' OR '1'='1` injection tests in `benchmarks/python-sast-sqli/test_sqli.py`). Detection is performed by the scanners; OpenRemedy routes mechanical fixes deterministically and feeds redacted code + taint dataflows + Fix-Memory examples to the LLM for SAST, retrying on policy or test failures.
-
-### Reproducible Local Ollama Scorecard
+1. **Built-in 11-Fixture Multi-Language Suite (`openremedy eval`)** — fast, deterministic, reproducible unit & local-LLM evaluation across Java, Python, Node.js, Go, Docker, Terraform, and Kubernetes.
+2. **Real-Scanner Live OSS Replay (`openremedy benchmark-live`)** — clones real vulnerable OSS repositories (`bridgecrewio/terragoat`, `madhuakula/kubernetes-goat`, `pygoat`, `dvna`, `webgoat` defined in [benchmarks/live-targets.yaml](benchmarks/live-targets.yaml)), runs real **Trivy / Checkov / Semgrep** pre-scans, applies verified OpenRemedy patches, and computes the real post-scan elimination delta (also automated weekly via [.github/workflows/benchmark-live.yml](.github/workflows/benchmark-live.yml)).
+3. **Industry CVE Benchmarking (`openremedy eval-patcheval`)** — loads **PatchEval-Verified** CVE manifests, runs OpenRemedy's LLM agent with `PatchPolicyGuard` + `PoCVerifier`, and exports standard predictions JSONL.
 
 ```bash
+# 1. Built-in 11-fixture evaluation & comparison
 openremedy eval --benchmarks-dir ./benchmarks --sandbox local --json-out base.json
-
-openremedy eval \
-  --benchmarks-dir ./benchmarks \
-  --sandbox local \
-  --enable-llm \
-  --llm-base-url http://127.0.0.1:11434/v1 \
-  --llm-model gemma4:e2b \
-  --llm-reasoning-effort none \
-  --json-out gemma.json
-
+openremedy eval --benchmarks-dir ./benchmarks --sandbox local --enable-llm \
+  --llm-base-url http://127.0.0.1:11434/v1 --llm-model gemma4:e2b --llm-reasoning-effort none --json-out gemma.json
 openremedy eval-compare base.json gemma.json
+
+# 2. Real-scanner live OSS replay (requires local trivy / checkov / semgrep)
+openremedy benchmark-live --targets benchmarks/live-targets.yaml --target terragoat --target kubernetes-goat \
+  --markdown-out live-scorecard.md
+
+# 3. PatchEval-Verified industry CVE evaluation
+openremedy eval-patcheval --manifest patcheval.jsonl --workspaces-dir ./workspaces \
+  --llm-base-url http://127.0.0.1:11434/v1 --llm-model qwen3.5:4b --predictions-out predictions.jsonl
 ```
+
+<details open>
+<summary><strong>Reproducible Local Ollama Scorecard (11 Built-in Fixtures)</strong></summary>
 
 | Benchmark | Domain | Strategy | `deterministic-only` | Ollama `qwen3.5:4b` | Ollama `gemma4:e2b` |
 | :--- | :--- | :--- | :---: | :---: | :---: |
@@ -296,6 +303,8 @@ openremedy eval-compare base.json gemma.json
 | `go-sast-traversal` | Code (`CWE-22`) | `llm_agent` | *skipped* | **1/1** (74.47s) | **1/1** (59.02s) |
 | **Attempted Pass Rate** | — | — | **100.0% (10/10)** | **100.0% (14/14)** | **100.0% (14/14)** |
 
+</details>
+
 > [!TIP]
 > **Local Dev vs. Production Sizing:** Deterministic package, Dockerfile, and IaC fixes verify in **0.12–0.52s** with zero GPU cost. Small laptop models (`gemma4:e2b`, `qwen3.5:4b`) work well for local development in `--agent-mode auto`, while production PR pipelines perform best with **24B–30B+ coding models** (e.g., `Qwen3-Coder-30B-A3B` or `Devstral 24B` on vLLM) paired with full compiler/test verification inside `DockerSandbox` or `KubernetesSandbox`.
 
@@ -306,14 +315,18 @@ openremedy eval-compare base.json gemma.json
 | Command | Purpose |
 | :--- | :--- |
 | `openremedy detect --repo <path>` | Auto-detect language ecosystem and build/test/lockfile profile |
-| `openremedy plan --trivy ... [--vex ...]` | Preview deduplicated, VEX-filtered, prioritized `FixUnit` plan |
-| `openremedy remediate --repo <path> ...` | Run ingest → group → fix → verify → attest → PR/dry-run loop |
-| `openremedy eval --benchmarks-dir ./benchmarks` | Run 11-benchmark multi-language scorecard |
-| `openremedy eval-compare <base.json> <cand.json>` | Compare two eval scorecards side by side (pass rate & latency delta) |
-| `openremedy memory {list\|sync\|search}` | Manage Fix-Memory RAG reference diffs |
-| `openremedy sync-feedback` | Sync GitHub/GHE & GitLab PR outcomes + human edits into telemetry & Fix-Memory |
-| `openremedy export-dataset --format {sft\|dpo\|rlvr}` | Export redacted JSONL datasets for LoRA SFT, DPO, or GRPO/RLVR |
+| `openremedy plan --trivy ... [--vex ...] [--analyze-reachability]` | Preview deduplicated, reachability-weighted, VEX-filtered `FixUnit` plan |
+| `openremedy remediate --repo <path> ... [--verify-poc]` | Run ingest → reachability → group → fix → verify → attest → PR/dry-run loop |
 | `openremedy serve --host 0.0.0.0 --port 8080` | Start FastAPI control plane (`/healthz`, `/metrics`, `/api/v1/jobs`, webhooks) |
+| `openremedy worker --db openremedy.db [--once]` | Run background worker claiming and executing queued remediation jobs |
+| `openremedy watch-prs --trajectory-file runs.jsonl` | Inspect remote GitHub/GHE & GitLab CI check statuses on opened PRs/MRs |
+| `openremedy sync-feedback` | Sync PR/MR merge outcomes & human edits into telemetry & Fix-Memory |
+| `openremedy memory {list\|sync\|search}` | Manage Fix-Memory RAG reference diffs |
+| `openremedy export-dataset --format {sft\|dpo\|rlvr}` | Export redacted JSONL datasets for LoRA SFT, DPO, or GRPO/RLVR |
+| `openremedy eval --benchmarks-dir ./benchmarks` | Run 11-fixture multi-language scorecard |
+| `openremedy eval-compare <base.json> <cand.json>` | Compare two eval scorecards side by side (pass rate & latency delta) |
+| `openremedy benchmark-live --targets benchmarks/live-targets.yaml` | Run real Trivy/Checkov/Semgrep live pre/post-scan benchmarks on OSS repos |
+| `openremedy eval-patcheval --manifest <file.jsonl>` | Evaluate LLM agent against PatchEval-Verified CVE manifests & export JSONL |
 
 ---
 
