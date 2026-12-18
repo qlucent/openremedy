@@ -161,14 +161,19 @@ openremedy remediate \
   --dry-run
 ```
 
-### 4. Run the Control-Plane Server & Background Worker
+### 4. Self-Host the Control Plane, Dashboard (`/ui`) & Workers
 
 ```bash
-# Terminal 1: FastAPI webhooks, job API & Prometheus /metrics
-openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db --max-open-prs-per-repo 3
-
-# Terminal 2: Background worker claiming & executing queued jobs
+# Local single-node (SQLite)
+openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db
 openremedy worker --db openremedy.db --poll-interval 5
+# Open http://127.0.0.1:8080/ui for the read-only control-plane dashboard
+
+# Multi-replica Docker Compose (PostgreSQL + API + Worker + Prometheus + optional demo webhook sink)
+docker compose --profile demo up --build --scale openremedy-worker=2
+
+# Kubernetes Helm Chart (hardened non-root, drop ALL capabilities)
+helm upgrade --install openremedy ./charts/openremedy -n openremedy --create-namespace
 ```
 
 ---
@@ -377,7 +382,10 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 
 ## Documentation, Security & License
 
+- **Policy-as-Code Reference:** [docs/configuration.md](docs/configuration.md)
 - **Plugin Authoring Guide:** [docs/plugin-authoring.md](docs/plugin-authoring.md)
+- **Fine-Tuning Guide (LoRA SFT/DPO/RLVR):** [examples/finetune/README.md](examples/finetune/README.md)
+- **Helm Chart & Compose:** [charts/openremedy](charts/openremedy) · [docker-compose.yml](docker-compose.yml)
 - **Security Policy & Guarantees:** [SECURITY.md](SECURITY.md)
 - **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **License:** [Apache License 2.0](LICENSE)

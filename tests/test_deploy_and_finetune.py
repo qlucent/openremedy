@@ -36,3 +36,10 @@ def test_compose_prometheus_and_helm_manifests_are_valid() -> None:
     # Verify local webhook sink parses cleanly
     sink_src = (ROOT / "deploy" / "webhook_sink.py").read_text(encoding="utf-8")
     ast.parse(sink_src)
+
+    # Verify LoRA fine-tuning starter script and configuration docs exist and parse
+    ft_src = (ROOT / "examples" / "finetune" / "train_lora.py").read_text(encoding="utf-8")
+    ast.parse(ft_src)
+    cfg_doc = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    assert "min_severity" in cfg_doc
+    assert "OPENREMEDY_DATABASE_URL" in cfg_doc
