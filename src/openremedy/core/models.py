@@ -47,6 +47,44 @@ class FixStrategy(StrEnum):
     SUGGEST_ONLY = "suggest_only"
 
 
+class ImpactRisk(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+    @property
+    def rank(self) -> int:
+        return {
+            ImpactRisk.LOW: 1,
+            ImpactRisk.MEDIUM: 2,
+            ImpactRisk.HIGH: 3,
+            ImpactRisk.CRITICAL: 4,
+        }[self]
+
+
+class ImpactReport(BaseModel):
+    """Pre-PR blast radius, dependency graph, runtime risk, and developer review checklist."""
+
+    risk_level: ImpactRisk = ImpactRisk.LOW
+    summary: str = ""
+    change_type: str = ""
+    dependency_type: str = ""  # "direct" | "transitive" | ""
+    semver_bump: str = ""  # "patch" | "minor" | "major" | ""
+    parent_dependencies: list[str] = Field(default_factory=list)
+    peer_conflicts: list[str] = Field(default_factory=list)
+    code_call_sites: list[str] = Field(default_factory=list)
+    downstream_modules: list[str] = Field(default_factory=list)
+    sibling_manifests: list[str] = Field(default_factory=list)
+    modified_symbols: list[str] = Field(default_factory=list)
+    runtime_warnings: list[str] = Field(default_factory=list)
+    related_infra_refs: list[str] = Field(default_factory=list)
+    downstream_services: list[str] = Field(default_factory=list)
+    verified_checks: list[str] = Field(default_factory=list)
+    blind_spots: list[str] = Field(default_factory=list)
+    review_checklist: list[str] = Field(default_factory=list)
+
+
 class CodeLocation(BaseModel):
     file_path: str
     start_line: int | None = None
@@ -145,6 +183,7 @@ class PatchProposal(BaseModel):
     rollback_notes: str = "Revert this pull request commit."
     model_name: str | None = None
     confidence: float = 0.8
+    impact: ImpactReport | None = None
 
 
 class PolicyCheckResult(BaseModel):
@@ -212,6 +251,7 @@ class TrajectoryRecord(BaseModel):
     # Human-in-the-loop PR feedback (SFT / DPO)
     pr_url: str | None = None
     pr_outcome: str | None = None
+    impact_risk: str | None = None
     final_merged_diff: str | None = None
     review_comments: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -222,6 +262,8 @@ class RemediationOutcome(BaseModel):
     status: str  # "pr_opened" | "dry_run_verified" | "suggest_only" | "failed" | "skipped"
     patch: PatchProposal | None = None
     verification: VerificationResult | None = None
+    impact: ImpactReport | None = None
+    draft: bool = False
     pr_url: str | None = None
     trajectory_id: str | None = None
     message: str = ""

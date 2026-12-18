@@ -143,16 +143,22 @@ def plan(
     table = Table(title=f"OpenRemedy Plan ({len(findings)} findings -> {len(units)} FixUnits{suppressed_note})")
     table.add_column("FixUnit ID", style="cyan", no_wrap=True)
     table.add_column("Domain", no_wrap=True)
-    table.add_column("Max Sev", no_wrap=True)
-    table.add_column("Priority", justify="right", no_wrap=True)
+    table.add_column("Sev", no_wrap=True)
+    table.add_column("Risk", no_wrap=True)
+    table.add_column("Score", justify="right", no_wrap=True)
     table.add_column("Strategy", style="green", no_wrap=True)
     table.add_column("Summary")
 
+    from openremedy.core.impact import ImpactAnalyzer
+
+    analyzer = ImpactAnalyzer()
     for u in units:
+        imp = analyzer.analyze(repo, u)
         table.add_row(
             u.id,
             u.domain.value,
             u.max_severity.value.upper(),
+            imp.risk_level.value.upper(),
             str(u.priority_score),
             u.recommended_strategy.value,
             u.summary,
@@ -316,23 +322,34 @@ def remediate(
     table = Table(title="OpenRemedy Remediation Results")
     table.add_column("FixUnit", style="cyan")
     table.add_column("Status")
+    table.add_column("Blast Risk", no_wrap=True)
     table.add_column("Output / PR")
     table.add_column("Details")
 
     for o in outcomes:
-        table.add_row(o.fix_unit.id, o.status, o.pr_url or "-", o.message)
+        risk_str = (
+            f"{o.impact.risk_level.value.upper()}{' (DRAFT)' if o.draft else ''}"
+            if o.impact is not None
+            else "-"
+        )
+        table.add_row(o.fix_unit.id, o.status, risk_str, o.pr_url or "-", o.message)
     console.print(table)
 
     if summary_out is not None:
         summary_out.parent.mkdir(parents=True, exist_ok=True)
         md_lines = [
             "## OpenRemedy Remediation Summary\n",
-            "| FixUnit | Domain | Status | Output / PR | Details |",
-            "| :--- | :--- | :--- | :--- | :--- |",
+            "| FixUnit | Domain | Blast Risk | Status | Output / PR | Details |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
         for o in outcomes:
+            risk_md = (
+                f"`{o.impact.risk_level.value.upper()}`{' *(Draft)*' if o.draft else ''}"
+                if o.impact is not None
+                else "-"
+            )
             md_lines.append(
-                f"| `{o.fix_unit.id}` | `{o.fix_unit.domain.value}` | `{o.status}` | {o.pr_url or '-'} | {o.message} |"
+                f"| `{o.fix_unit.id}` | `{o.fix_unit.domain.value}` | {risk_md} | `{o.status}` | {o.pr_url or '-'} | {o.message} |"
             )
         with summary_out.open("a", encoding="utf-8") as fh:
             fh.write("\n".join(md_lines) + "\n")

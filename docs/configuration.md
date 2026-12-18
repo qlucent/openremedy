@@ -41,6 +41,10 @@ semver:
   minor: open_pr
   major: draft_pr
 
+# Auto-open PRs as Draft when Blast Radius risk >= threshold: low | medium | high | critical | null
+# Default: medium (CRITICAL, HIGH, and MEDIUM blast-radius PRs automatically open as Draft PRs)
+auto_draft_min_risk: medium
+
 # Layered service catalog & ownership graph (OCI -> Backstage -> asset-map.yaml -> CODEOWNERS)
 ownership:
   backstage_catalogs:

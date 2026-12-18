@@ -48,12 +48,27 @@ class JobStore:
                     repo_url TEXT NOT NULL,
                     fix_unit_id TEXT NOT NULL,
                     severity TEXT NOT NULL DEFAULT 'medium',
+                    domain TEXT NOT NULL DEFAULT 'unknown',
+                    risk_level TEXT NOT NULL DEFAULT 'low',
+                    draft INTEGER NOT NULL DEFAULT 0,
+                    impact_json TEXT NOT NULL DEFAULT '{}',
                     outcome TEXT NOT NULL DEFAULT 'open',
                     opened_at TEXT NOT NULL,
                     closed_at TEXT
                 );
                 """
             )
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tracked_prs)").fetchall()
+            }
+            for col_name, col_def in (
+                ("domain", "TEXT NOT NULL DEFAULT 'unknown'"),
+                ("risk_level", "TEXT NOT NULL DEFAULT 'low'"),
+                ("draft", "INTEGER NOT NULL DEFAULT 0"),
+                ("impact_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE tracked_prs ADD COLUMN {col_name} {col_def}")
 
     def enqueue_job(
         self,
@@ -156,16 +171,30 @@ class JobStore:
         fix_unit_id: str,
         severity: str = "medium",
         opened_at: str | None = None,
+        domain: str = "unknown",
+        risk_level: str = "low",
+        draft: bool = False,
+        impact: dict[str, Any] | None = None,
     ) -> None:
         ts = opened_at or datetime.now(UTC).isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO tracked_prs
-                    (pr_url, repo_url, fix_unit_id, severity, outcome, opened_at, closed_at)
-                VALUES (?, ?, ?, ?, 'open', ?, NULL)
+                    (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, outcome, opened_at, closed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)
                 """,
-                (pr_url, repo_url, fix_unit_id, severity, ts),
+                (
+                    pr_url,
+                    repo_url,
+                    fix_unit_id,
+                    severity,
+                    domain,
+                    risk_level,
+                    1 if draft else 0,
+                    json.dumps(impact or {}),
+                    ts,
+                ),
             )
 
     def mark_pr_outcome(
@@ -195,76 +224,37 @@ class JobStore:
             rows = conn.execute(
                 "SELECT * FROM tracked_prs ORDER BY opened_at DESC LIMIT ?", (limit,)
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [_row_to_pr(r) for r in rows]
 
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
                 "SELECT status, COUNT(*) AS cnt, SUM(vex_suppressed) AS vex FROM remediation_jobs GROUP BY status"
             ).fetchall()
-            pr_rows = conn.execute("SELECT outcome, opened_at, closed_at FROM tracked_prs").fetchall()
-
-        jobs_by_status = {r["status"]: int(r["cnt"]) for r in job_rows}
-        vex_total = sum(int(r["vex"] or 0) for r in job_rows)
-
-        open_prs = 0
-        merged_prs = 0
-        rejected_prs = 0
-        mttr_samples: list[float] = []
-        for pr in pr_rows:
-            out = pr["outcome"]
-            if out == "open":
-                open_prs += 1
-            elif out in {"merged", "merged_as_is", "merged_with_edits"}:
-                merged_prs += 1
-                if pr["opened_at"] and pr["closed_at"]:
-                    t0 = datetime.fromisoformat(pr["opened_at"])
-                    t1 = datetime.fromisoformat(pr["closed_at"])
-                    mttr_samples.append(max(0.0, (t1 - t0).total_seconds()))
-            elif out in {"closed_rejected", "rejected"}:
-                rejected_prs += 1
-
-        decided = merged_prs + rejected_prs
-        merge_rate = round(merged_prs / decided, 4) if decided > 0 else 0.0
-        avg_mttr = round(sum(mttr_samples) / len(mttr_samples), 2) if mttr_samples else 0.0
-
-        return {
-            "jobs_total": sum(jobs_by_status.values()),
-            "jobs_by_status": jobs_by_status,
-            "open_prs": open_prs,
-            "merged_prs": merged_prs,
-            "rejected_prs": rejected_prs,
-            "pr_merge_rate": merge_rate,
-            "mttr_seconds_avg": avg_mttr,
-            "vex_suppressed_total": vex_total,
-        }
+            pr_rows = conn.execute(
+                "SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs"
+            ).fetchall()
+        return _aggregate_metrics(job_rows, pr_rows)
 
     def render_prometheus_metrics(self) -> str:
-        m = self.compute_metrics()
-        lines = [
-            "# HELP openremedy_jobs_total Total remediation jobs by status",
-            "# TYPE openremedy_jobs_total counter",
-        ]
-        for status, cnt in sorted(m["jobs_by_status"].items()):
-            lines.append(f'openremedy_jobs_total{{status="{status}"}} {cnt}')
-        lines.extend([
-            "# HELP openremedy_prs_open Currently open remediation pull requests",
-            "# TYPE openremedy_prs_open gauge",
-            f"openremedy_prs_open {m['open_prs']}",
-            "# HELP openremedy_prs_merged_total Total merged remediation pull requests",
-            "# TYPE openremedy_prs_merged_total counter",
-            f"openremedy_prs_merged_total {m['merged_prs']}",
-            "# HELP openremedy_pr_merge_rate Ratio of merged to closed remediation PRs",
-            "# TYPE openremedy_pr_merge_rate gauge",
-            f"openremedy_pr_merge_rate {m['pr_merge_rate']}",
-            "# HELP openremedy_mttr_seconds_avg Average MTTR in seconds for merged PRs",
-            "# TYPE openremedy_mttr_seconds_avg gauge",
-            f"openremedy_mttr_seconds_avg {m['mttr_seconds_avg']}",
-            "# HELP openremedy_vex_suppressed_total Total findings suppressed via VEX",
-            "# TYPE openremedy_vex_suppressed_total counter",
-            f"openremedy_vex_suppressed_total {m['vex_suppressed_total']}",
-        ])
-        return "\n".join(lines) + "\n"
+        return _format_prometheus(self.compute_metrics())
+
+
+def _row_to_pr(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    raw_impact = raw.pop("impact_json", "{}")
+    if isinstance(raw_impact, str):
+        try:
+            impact = json.loads(raw_impact)
+        except json.JSONDecodeError:
+            impact = {}
+    else:
+        impact = raw_impact or {}
+    raw["draft"] = bool(raw.get("draft", False))
+    raw["domain"] = str(raw.get("domain") or "unknown")
+    raw["risk_level"] = str(raw.get("risk_level") or "low")
+    raw["impact"] = impact if isinstance(impact, dict) else {}
+    return raw
 
 
 def _row_to_job(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -334,6 +324,10 @@ class PostgresJobStore:
                         repo_url TEXT NOT NULL,
                         fix_unit_id TEXT NOT NULL,
                         severity TEXT NOT NULL DEFAULT 'medium',
+                        domain TEXT NOT NULL DEFAULT 'unknown',
+                        risk_level TEXT NOT NULL DEFAULT 'low',
+                        draft BOOLEAN NOT NULL DEFAULT FALSE,
+                        impact_json TEXT NOT NULL DEFAULT '{}',
                         outcome TEXT NOT NULL DEFAULT 'open',
                         opened_at TEXT NOT NULL,
                         closed_at TEXT
@@ -442,23 +436,32 @@ class PostgresJobStore:
         fix_unit_id: str,
         severity: str = "medium",
         opened_at: str | None = None,
+        domain: str = "unknown",
+        risk_level: str = "low",
+        draft: bool = False,
+        impact: dict[str, Any] | None = None,
     ) -> None:
         ts = opened_at or datetime.now(UTC).isoformat()
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO tracked_prs (pr_url, repo_url, fix_unit_id, severity, outcome, opened_at, closed_at)
-                    VALUES (%s, %s, %s, %s, 'open', %s, NULL)
+                    INSERT INTO tracked_prs
+                        (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, outcome, opened_at, closed_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'open', %s, NULL)
                     ON CONFLICT (pr_url) DO UPDATE SET
                         repo_url = EXCLUDED.repo_url,
                         fix_unit_id = EXCLUDED.fix_unit_id,
                         severity = EXCLUDED.severity,
+                        domain = EXCLUDED.domain,
+                        risk_level = EXCLUDED.risk_level,
+                        draft = EXCLUDED.draft,
+                        impact_json = EXCLUDED.impact_json,
                         outcome = 'open',
                         opened_at = EXCLUDED.opened_at,
                         closed_at = NULL
                     """,
-                    (pr_url, repo_url, fix_unit_id, severity, ts),
+                    (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, json.dumps(impact or {}), ts),
                 )
             conn.commit()
 
@@ -486,7 +489,7 @@ class PostgresJobStore:
     def list_prs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM tracked_prs ORDER BY opened_at DESC LIMIT %s", (limit,))
-            return [dict(r) for r in cur.fetchall()]
+            return [_row_to_pr(r) for r in cur.fetchall()]
 
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:
@@ -494,7 +497,7 @@ class PostgresJobStore:
                 "SELECT status, COUNT(*) AS cnt, SUM(vex_suppressed) AS vex FROM remediation_jobs GROUP BY status"
             )
             job_rows = cur.fetchall()
-            cur.execute("SELECT outcome, opened_at, closed_at FROM tracked_prs")
+            cur.execute("SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs")
             pr_rows = cur.fetchall()
         return _aggregate_metrics(job_rows, pr_rows)
 
@@ -506,17 +509,22 @@ def _aggregate_metrics(job_rows: list[Any], pr_rows: list[Any]) -> dict[str, Any
     jobs_by_status = {r["status"]: int(r["cnt"]) for r in job_rows}
     vex_total = sum(int(r["vex"] or 0) for r in job_rows)
 
-    open_prs = merged_prs = rejected_prs = 0
+    open_prs = merged_prs = rejected_prs = draft_prs = high_risk_prs = 0
     mttr_samples: list[float] = []
     for pr in pr_rows:
-        out = pr["outcome"]
+        pr_d = dict(pr)
+        out = pr_d["outcome"]
+        if bool(pr_d.get("draft", False)):
+            draft_prs += 1
+        if str(pr_d.get("risk_level", "low")).lower() in {"high", "critical"}:
+            high_risk_prs += 1
         if out == "open":
             open_prs += 1
         elif out in {"merged", "merged_as_is", "merged_with_edits"}:
             merged_prs += 1
-            if pr["opened_at"] and pr["closed_at"]:
-                t0 = datetime.fromisoformat(pr["opened_at"])
-                t1 = datetime.fromisoformat(pr["closed_at"])
+            if pr_d["opened_at"] and pr_d["closed_at"]:
+                t0 = datetime.fromisoformat(pr_d["opened_at"])
+                t1 = datetime.fromisoformat(pr_d["closed_at"])
                 mttr_samples.append(max(0.0, (t1 - t0).total_seconds()))
         elif out in {"closed_rejected", "rejected"}:
             rejected_prs += 1
@@ -526,6 +534,8 @@ def _aggregate_metrics(job_rows: list[Any], pr_rows: list[Any]) -> dict[str, Any
         "jobs_total": sum(jobs_by_status.values()),
         "jobs_by_status": jobs_by_status,
         "open_prs": open_prs,
+        "draft_prs": draft_prs,
+        "high_risk_prs": high_risk_prs,
         "merged_prs": merged_prs,
         "rejected_prs": rejected_prs,
         "pr_merge_rate": round(merged_prs / decided, 4) if decided > 0 else 0.0,

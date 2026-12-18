@@ -64,7 +64,7 @@ class GitLabSCM:
             "source_branch": branch_name,
             "target_branch": self.target_branch,
             "title": f"{title_prefix}[OpenRemedy] {patch.summary}",
-            "description": render_pr_body(fix_unit, patch, verification),
+            "description": render_pr_body(fix_unit, patch, verification, draft=draft),
             "remove_source_branch": True,
         }
         headers = {"PRIVATE-TOKEN": self.token}

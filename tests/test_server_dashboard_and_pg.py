@@ -20,6 +20,14 @@ def test_dashboard_ui_renders_and_escapes_xss(tmp_path: Path) -> None:
         repo_url=xss_repo,
         fix_unit_id="FU-XSS",
         severity="critical",
+        domain="package",
+        risk_level="critical",
+        draft=True,
+        impact={
+            "risk_level": "critical",
+            "change_type": "Major bump </script><script>alert(2)</script>",
+            "peer_conflicts": ["requests==2.28.0 constrains urllib3<2.0"],
+        },
     )
 
     async def _run() -> tuple[httpx.Response, httpx.Response]:
@@ -34,13 +42,19 @@ def test_dashboard_ui_renders_and_escapes_xss(tmp_path: Path) -> None:
     ui_resp, prs_resp = asyncio.run(_run())
     assert ui_resp.status_code == 200
     assert "OpenRemedy" in ui_resp.text
+    assert "Inspect Impact" in ui_resp.text
+    assert "DRAFT" in ui_resp.text
     assert "<script>alert(1)</script>" not in ui_resp.text
+    assert "</script><script>alert(2)</script>" not in ui_resp.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in ui_resp.text
 
     assert prs_resp.status_code == 200
     prs = prs_resp.json()
     assert len(prs) == 1
     assert prs[0]["fix_unit_id"] == "FU-XSS"
+    assert prs[0]["risk_level"] == "critical"
+    assert prs[0]["draft"] is True
+    assert prs[0]["impact"]["peer_conflicts"] == ["requests==2.28.0 constrains urllib3<2.0"]
 
 
 def test_postgres_job_store_uses_skip_locked_and_factory_routes_backends(tmp_path: Path) -> None:

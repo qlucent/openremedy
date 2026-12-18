@@ -24,6 +24,10 @@ class AssetOwner(BaseModel):
     sla_days: dict[str, int] = Field(
         default_factory=lambda: {"critical": 7, "high": 14, "medium": 30, "low": 90}
     )
+    depends_on: list[str] = Field(default_factory=list)
+    provides_apis: list[str] = Field(default_factory=list)
+    consumes_apis: list[str] = Field(default_factory=list)
+    downstream_consumers: list[str] = Field(default_factory=list)
     source: str = "unknown"
 
 
@@ -36,6 +40,8 @@ class AssetMapEntry(BaseModel):
     slack_channel: str | None = None
     jira_project: str | None = None
     sla_days: dict[str, int] = Field(default_factory=dict)
+    depends_on: list[str] = Field(default_factory=list)
+    downstream_consumers: list[str] = Field(default_factory=list)
 
 
 class OwnershipResolver:
@@ -92,6 +98,10 @@ class OwnershipResolver:
             sources.append("oci_labels")
 
         sla_days: dict[str, int] = {"critical": 7, "high": 14, "medium": 30, "low": 90}
+        depends_on: list[str] = []
+        provides_apis: list[str] = []
+        consumes_apis: list[str] = []
+        downstream_consumers: list[str] = []
 
         # Layer 2: Backstage catalog-info.yaml
         bs_match = self._match_backstage(resolved_repo, resolved_service, image_ref)
@@ -103,6 +113,10 @@ class OwnershipResolver:
             resolved_reviewers = resolved_reviewers or list(bs_match.reviewers)
             resolved_slack = resolved_slack or bs_match.slack_channel
             resolved_jira = resolved_jira or bs_match.jira_project
+            depends_on.extend(bs_match.depends_on)
+            provides_apis.extend(bs_match.provides_apis)
+            consumes_apis.extend(bs_match.consumes_apis)
+            downstream_consumers.extend(bs_match.downstream_consumers)
 
         # Layer 3: Declarative asset-map.yaml
         am_match = self._match_asset_map(image_ref, resolved_repo, resolved_service)
@@ -116,6 +130,8 @@ class OwnershipResolver:
             resolved_jira = resolved_jira or am_match.jira_project
             if am_match.sla_days:
                 sla_days.update(am_match.sla_days)
+            depends_on.extend(am_match.depends_on)
+            downstream_consumers.extend(am_match.downstream_consumers)
 
         if not sources:
             return None
@@ -129,6 +145,10 @@ class OwnershipResolver:
             slack_channel=resolved_slack,
             jira_project=resolved_jira,
             sla_days=sla_days,
+            depends_on=_dedupe(depends_on),
+            provides_apis=_dedupe(provides_apis),
+            consumes_apis=_dedupe(consumes_apis),
+            downstream_consumers=_dedupe(downstream_consumers),
             source="+".join(sources),
         )
 
@@ -174,6 +194,19 @@ def _split_reviewers(raw: str) -> list[str]:
     return [r.strip() for r in raw.split(",") if r.strip()]
 
 
+def _dedupe(items: list[str]) -> list[str]:
+    seen: list[str] = []
+    for item in items:
+        val = str(item).strip()
+        if val and val not in seen:
+            seen.append(val)
+    return seen
+
+
+def _clean_ref(ref: str) -> str:
+    return ref.strip().removeprefix("component:").removeprefix("api:").removeprefix("resource:").removeprefix("default/")
+
+
 def _parse_backstage_catalog(path: Path) -> list[AssetOwner]:
     owners: list[AssetOwner] = []
     docs = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
@@ -187,6 +220,9 @@ def _parse_backstage_catalog(path: Path) -> list[AssetOwner]:
         slug = str(annotations.get("github.com/project-slug") or annotations.get("gitlab.com/project-slug") or "")
         team = str(spec.get("owner") or "").removeprefix("group:").removeprefix("default/")
         reviewers = [f"@{team}"] if team else []
+        depends_on = [_clean_ref(str(x)) for x in (spec.get("dependsOn") or []) if x]
+        provides_apis = [_clean_ref(str(x)) for x in (spec.get("providesApis") or []) if x]
+        consumes_apis = [_clean_ref(str(x)) for x in (spec.get("consumesApis") or []) if x]
         owners.append(
             AssetOwner(
                 asset_id=slug or service_name,
@@ -196,9 +232,29 @@ def _parse_backstage_catalog(path: Path) -> list[AssetOwner]:
                 reviewers=reviewers,
                 slack_channel=annotations.get("slack/channel"),
                 jira_project=annotations.get("jira/project-key"),
+                depends_on=_dedupe(depends_on),
+                provides_apis=_dedupe(provides_apis),
+                consumes_apis=_dedupe(consumes_apis),
                 source="backstage",
             )
         )
+
+    # Infer reverse downstream consumers across multi-component catalogs
+    for provider in owners:
+        if not provider.service_name:
+            continue
+        pname = provider.service_name.lower()
+        p_apis = {a.lower() for a in provider.provides_apis}
+        consumers: list[str] = []
+        for other in owners:
+            if other is provider or not other.service_name:
+                continue
+            dep_hit = any(d.lower() == pname for d in other.depends_on)
+            api_hit = bool(p_apis and any(c.lower() in p_apis for c in other.consumes_apis))
+            if dep_hit or api_hit:
+                consumers.append(other.service_name)
+        provider.downstream_consumers = _dedupe(consumers)
+
     return owners
 
 

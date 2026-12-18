@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field
 
-from openremedy.core.models import Severity
+from openremedy.core.models import ImpactRisk, Severity
 from openremedy.core.policy import DEFAULT_FORBIDDEN_FILES, PolicyConfig
 
 _SEMVER_RE = re.compile(r"^[v^~>=<\s]*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
@@ -57,9 +57,16 @@ class OpenRemedyConfig(BaseModel):
     blocked_paths: list[str] = Field(default_factory=list)
     allowed_file_prefixes: list[str] = Field(default_factory=list)
     semver: SemverPolicy = Field(default_factory=SemverPolicy)
+    auto_draft_min_risk: ImpactRisk | None = ImpactRisk.MEDIUM
     auto_assign_codeowners: bool = True
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+
+    def should_draft_for_impact(self, risk: ImpactRisk) -> bool:
+        """Return True when a PR's blast radius risk meets or exceeds `auto_draft_min_risk`."""
+        if self.auto_draft_min_risk is None:
+            return False
+        return risk.rank >= self.auto_draft_min_risk.rank
 
     def to_policy_config(self) -> PolicyConfig:
         return PolicyConfig(

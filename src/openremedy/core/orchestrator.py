@@ -10,6 +10,7 @@ from pathlib import Path
 from openremedy.core.codeowners import CodeOwnersMatcher
 from openremedy.core.config import OpenRemedyConfig, SemverAction, classify_semver_bump
 from openremedy.core.grouper import group_findings
+from openremedy.core.impact import ImpactAnalyzer
 from openremedy.core.models import (
     Domain,
     Finding,
@@ -21,7 +22,7 @@ from openremedy.core.models import (
     TrajectoryRecord,
     TrajectoryStep,
 )
-from openremedy.core.ownership import OwnershipResolver
+from openremedy.core.ownership import AssetOwner, OwnershipResolver
 from openremedy.core.poc_verifier import PoCVerifier, SecurityPoC
 from openremedy.core.vex import VexStatement, apply_vex_filter
 from openremedy.ecosystems.detector import detect_ecosystem
@@ -69,6 +70,7 @@ class RemediationOrchestrator:
         self.poc_provider = poc_provider
         self.poc_verifier = PoCVerifier()
         self.ownership_resolver = ownership_resolver
+        self.impact_analyzer = ImpactAnalyzer()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
         filtered = apply_vex_filter(findings, self.vex_statements)
@@ -115,11 +117,12 @@ class RemediationOrchestrator:
         opened_count = 0
 
         for unit in fix_units:
-            if not unit.reviewers and self.ownership_resolver is not None:
+            resolved_owner: AssetOwner | None = None
+            if self.ownership_resolver is not None:
                 first_img = next((f.image_ref for f in unit.findings if f.image_ref), "")
-                owner = self.ownership_resolver.resolve(repo_url=unit.repo_url, image_ref=first_img)
-                if owner and owner.reviewers:
-                    unit.reviewers = list(owner.reviewers)
+                resolved_owner = self.ownership_resolver.resolve(repo_url=unit.repo_url, image_ref=first_img)
+                if not unit.reviewers and resolved_owner and resolved_owner.reviewers:
+                    unit.reviewers = list(resolved_owner.reviewers)
             if not unit.reviewers and unit.target_files:
                 unit.reviewers = codeowners.resolve_reviewers(unit.target_files)
             if opened_count >= self.config.max_prs_per_run:
@@ -132,7 +135,7 @@ class RemediationOrchestrator:
                 )
                 continue
 
-            outcome = self.remediate_unit(unit, workspace_dir, ecosystem_profile)
+            outcome = self.remediate_unit(unit, workspace_dir, ecosystem_profile, owner=resolved_owner)
             if outcome.status in {"pr_opened", "dry_run_verified"}:
                 opened_count += 1
             outcomes.append(outcome)
@@ -144,6 +147,7 @@ class RemediationOrchestrator:
         unit: FixUnit,
         workspace_dir: Path,
         ecosystem_profile: dict,
+        owner: AssetOwner | None = None,
     ) -> RemediationOutcome:
         if unit.recommended_strategy == FixStrategy.SUGGEST_ONLY:
             return RemediationOutcome(
@@ -289,12 +293,21 @@ class RemediationOrchestrator:
                             failure_reasons.append("poc_verification_failed")
 
                 if verification.passed:
+                    impact = self.impact_analyzer.analyze(
+                        workspace_dir=workspace_dir,
+                        fix_unit=unit,
+                        patch=patch,
+                        verification=verification,
+                        owner=owner,
+                    )
+                    patch = patch.model_copy(update={"impact": impact})
+                    unit_draft = effective_draft or self.policy_config.should_draft_for_impact(impact.risk_level)
                     pr_url = self.scm.create_or_update_pr(
                         workspace_dir=workspace_dir,
                         fix_unit=unit,
                         patch=patch,
                         verification=verification,
-                        draft=effective_draft,
+                        draft=unit_draft,
                     )
                     self._record_trajectory(
                         TrajectoryRecord(
@@ -312,6 +325,7 @@ class RemediationOrchestrator:
                             rescan_cleared=verification.rescan_cleared,
                             policy_guard_passed=verification.policy_passed,
                             pr_url=pr_url,
+                            impact_risk=impact.risk_level.value,
                         )
                     )
                     if self.fix_memory is not None:
@@ -320,14 +334,17 @@ class RemediationOrchestrator:
                             patch=patch,
                             ecosystem=str(ecosystem_profile.get("name", "unknown")),
                         )
+                    draft_suffix = " [DRAFT]" if unit_draft else ""
                     return RemediationOutcome(
                         fix_unit=unit,
                         status="dry_run_verified" if self.config.dry_run else "pr_opened",
                         patch=patch,
                         verification=verification,
+                        impact=impact,
+                        draft=unit_draft,
                         pr_url=pr_url,
                         trajectory_id=traj_id,
-                        message=f"Verified via {fixer.name} (attempt {attempt}).",
+                        message=f"Verified via {fixer.name} (attempt {attempt}; risk={impact.risk_level.value.upper()}{draft_suffix}).",
                     )
 
                 # Record failed attempt for DPO/GRPO learning and feed error back for retry
