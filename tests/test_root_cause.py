@@ -163,3 +163,24 @@ def test_root_cause_cli_command(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert "1 duplicate downstream PR(s) prevented" in res.output
     assert md_out.exists()
+
+
+def test_root_cause_resolves_multistage_dockerfile_aliases(tmp_path: Path) -> None:
+    for svc, base in (("svc-a", "python:3.12-alpine"), ("svc-b", "python:3.12-alpine"), ("svc-c", "python:3.11-slim")):
+        d = tmp_path / svc
+        d.mkdir()
+        (d / "Dockerfile").write_text(f"FROM {base} AS base\nFROM base AS final\nCMD ['python']\n", encoding="utf-8")
+
+    findings = [
+        Finding(
+            scanner="trivy", domain=Domain.CONTAINER, severity=Severity.HIGH, rule_id="DS-0002",
+            title="Root user", location=CodeLocation(file_path=f"{svc}/Dockerfile", start_line=1),
+        )
+        for svc in ("svc-a", "svc-b", "svc-c")
+    ]
+    units = group_findings(findings, min_severity=Severity.LOW)
+    kept, rc = analyze_root_causes(units, tmp_path)
+    assert len(rc.clusters) == 1
+    assert rc.clusters[0].upstream_ref == "python:3.12-alpine"
+    assert rc.clusters[0].affected_files == ["svc-a/Dockerfile", "svc-b/Dockerfile"]
+    assert len(kept) == 2

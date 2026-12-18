@@ -12,7 +12,9 @@ from pydantic import BaseModel, Field
 
 from openremedy.core.models import Domain, Finding, FixUnit
 
-_FROM_RE = re.compile(r"(?im)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s@]+(?:@sha256:[a-f0-9]+)?)(?:\s+AS\s+\S+)?")
+_FROM_STAGE_RE = re.compile(
+    r"(?im)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s@]+(?:@sha256:[a-f0-9]+)?)(?:\s+AS\s+(\S+))?"
+)
 _TF_MODULE_SRC_RE = re.compile(r'(?m)^\s*source\s*=\s*"([^"]+)"')
 _MAVEN_PARENT_RE = re.compile(
     r"<parent>\s*.*?<groupId>\s*([^<]+?)\s*</groupId>\s*.*?<artifactId>\s*([^<]+?)\s*</artifactId>\s*.*?(?:<version>\s*([^<]+?)\s*</version>)?.*?</parent>",
@@ -67,9 +69,17 @@ def _extract_dockerfile_base_image(path: Path) -> str | None:
     if not path.exists() or not path.is_file():
         return None
     text = path.read_text(encoding="utf-8", errors="ignore")
-    matches = _FROM_RE.findall(text)
-    # Final stage FROM image defines the runtime base image
-    return matches[-1].strip() if matches else None
+    stages = _FROM_STAGE_RE.findall(text)
+    if not stages:
+        return None
+    alias_map: dict[str, str] = {}
+    last_img = ""
+    for img, alias in stages:
+        resolved = alias_map.get(img.lower(), img.strip())
+        if alias:
+            alias_map[alias.lower()] = resolved
+        last_img = resolved
+    return last_img or None
 
 
 def _extract_tf_module_sources(path: Path) -> list[str]:
