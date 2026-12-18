@@ -105,6 +105,8 @@ def group_findings(
     min_severity: Severity = Severity.MEDIUM,
     skip_unfixed_packages: bool = True,
     skip_unreachable: bool = False,
+    rollup_low_risk: bool = False,
+    rollup_max_packages: int = 15,
 ) -> list[FixUnit]:
     """Deduplicate findings and group them into 1-PR-per-FixUnit work items."""
     # 1. Deduplicate by fingerprint, keeping highest risk metadata
@@ -169,6 +171,10 @@ def group_findings(
     # 2b. Merge conflicting sibling package buckets in the same manifest into 1 atomic co-upgrade PR
     buckets = _merge_co_upgrade_buckets(buckets)
 
+    # 2c. Optional Rollup / Batch PR Mode: batch non-critical, non-major package bumps per manifest
+    if rollup_low_risk:
+        buckets = _merge_rollup_buckets(buckets, max_packages=max(2, rollup_max_packages))
+
     # 3. Build prioritized FixUnits
     units: list[FixUnit] = []
     for (repo_url, domain, group_key), group_items in buckets.items():
@@ -186,7 +192,7 @@ def group_findings(
         )
         strategy = select_strategy(domain, group_items)
         priority = compute_priority(group_items)
-        summary = _build_summary(domain, group_items)
+        summary = _build_summary(domain, group_items, is_rollup=group_key.startswith("rollup:"))
         units.append(
             FixUnit(
                 id=unit_id,
@@ -255,12 +261,68 @@ def _merge_co_upgrade_buckets(
     return merged
 
 
+def _is_rollup_eligible(items: list[Finding]) -> bool:
+    """Return True when a package FixUnit is safe to batch (no CRITICAL/KEV and no major version jump)."""
+    for f in items:
+        if f.severity == Severity.CRITICAL or f.is_kev:
+            return False
+        if not f.fixed_version:
+            return False
+        if f.installed_version:
+            old_maj = _version_tuple(f.installed_version)[0]
+            new_maj = _version_tuple(f.fixed_version)[0]
+            if new_maj > old_maj:
+                return False
+    return True
+
+
+def _merge_rollup_buckets(
+    buckets: dict[tuple[str, Domain, str], list[Finding]],
+    *,
+    max_packages: int = 15,
+) -> dict[tuple[str, Domain, str], list[Finding]]:
+    """Batch eligible non-critical, non-major SCA upgrades sharing a manifest into 1 Rollup PR."""
+    eligible_by_manifest: dict[tuple[str, str], list[tuple[str, Domain, str]]] = defaultdict(list)
+    for key, items in buckets.items():
+        repo_url, dom, gkey = key
+        if dom != Domain.PACKAGE or not gkey.startswith("pkg:"):
+            continue
+        parts = gkey.split(":", 2)
+        if len(parts) != 3 or "+" in parts[2]:
+            continue
+        if _is_rollup_eligible(items):
+            eligible_by_manifest[(repo_url, parts[1])].append(key)
+
+    consumed: set[tuple[str, Domain, str]] = set()
+    merged: dict[tuple[str, Domain, str], list[Finding]] = {}
+
+    for (repo_url, manifest), keys in sorted(eligible_by_manifest.items()):
+        if len(keys) < 2:
+            continue
+        sorted_keys = sorted(keys, key=lambda k: k[2])
+        for chunk_idx in range(0, len(sorted_keys), max_packages):
+            chunk = sorted_keys[chunk_idx : chunk_idx + max_packages]
+            if len(chunk) < 2:
+                continue
+            combined: list[Finding] = []
+            for k in chunk:
+                consumed.add(k)
+                combined.extend(buckets[k])
+            suffix = f":{chunk_idx // max_packages + 1}" if chunk_idx > 0 else ""
+            merged[(repo_url, Domain.PACKAGE, f"rollup:{manifest}{suffix}")] = combined
+
+    for key, items in buckets.items():
+        if key not in consumed:
+            merged[key] = items
+    return merged
+
+
 def _version_tuple(ver: str) -> tuple[int, ...]:
     nums = [int(p) for p in re.findall(r"\d+", ver)]
     return tuple(nums) if nums else (0,)
 
 
-def _build_summary(domain: Domain, findings: list[Finding]) -> str:
+def _build_summary(domain: Domain, findings: list[Finding], *, is_rollup: bool = False) -> str:
     cves = sorted({f.cve_id for f in findings if f.cve_id})
     if domain == Domain.PACKAGE:
         by_pkg: dict[str, list[str]] = defaultdict(list)
@@ -271,6 +333,14 @@ def _build_summary(domain: Domain, findings: list[Finding]) -> str:
             else:
                 by_pkg.setdefault(pkg_name, [])
         cve_str = f" ({', '.join(cves[:3])}{'...' if len(cves) > 3 else ''})" if cves else ""
+        if is_rollup and len(by_pkg) > 1:
+            manifest = _norm_path(findings[0].manifest_path or "manifest")
+            preview = ", ".join(
+                f"{pkg}->{max(vers, key=_version_tuple) if vers else 'latest'}"
+                for pkg, vers in sorted(by_pkg.items())[:4]
+            )
+            more = f" +{len(by_pkg) - 4} more" if len(by_pkg) > 4 else ""
+            return f"Rollup: upgrade {len(by_pkg)} packages in {manifest} ({preview}{more})"
         if len(by_pkg) > 1:
             parts = [
                 f"{pkg} to {max(vers, key=_version_tuple) if vers else 'latest safe'}"

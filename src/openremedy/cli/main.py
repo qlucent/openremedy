@@ -176,6 +176,12 @@ def plan(
         "--dedup-root-cause",
         help="Collapse duplicate downstream PRs sharing the same base image, Terraform module, or parent POM",
     ),
+    rollup: bool = typer.Option(
+        False,
+        "--rollup",
+        help="Batch eligible non-critical, non-major package upgrades per manifest into 1 Rollup PR",
+    ),
+    rollup_max_packages: int = typer.Option(15, "--rollup-max-packages", help="Max packages per Rollup PR"),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
@@ -207,6 +213,8 @@ def plan(
         active_findings,
         min_severity=min_severity,
         skip_unreachable=skip_unreachable,
+        rollup_low_risk=rollup,
+        rollup_max_packages=rollup_max_packages,
     )
     if dedup_root_cause:
         units, rc_res = analyze_root_causes(units, repo)
@@ -315,6 +323,12 @@ def remediate(
         "--dedup-root-cause",
         help="Collapse duplicate downstream PRs sharing the same base image, Terraform module, or parent POM",
     ),
+    rollup: bool = typer.Option(
+        False,
+        "--rollup",
+        help="Batch eligible non-critical, non-major package upgrades per manifest into 1 Rollup PR",
+    ),
+    rollup_max_packages: int = typer.Option(15, "--rollup-max-packages", help="Max packages per Rollup PR"),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -422,6 +436,8 @@ def remediate(
             skip_unreachable=skip_unreachable or policy_cfg.skip_unreachable,
             verify_poc=verify_poc,
             dedup_root_cause=dedup_root_cause or policy_cfg.dedup_root_cause,
+            rollup_low_risk=rollup or policy_cfg.rollup_low_risk,
+            rollup_max_packages=rollup_max_packages,
         ),
     )
 

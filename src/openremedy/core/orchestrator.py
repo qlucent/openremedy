@@ -83,6 +83,8 @@ class RemediationOrchestrator:
             min_severity=self.config.min_severity,
             skip_unfixed_packages=self.config.skip_unfixed_packages,
             skip_unreachable=self.config.skip_unreachable,
+            rollup_low_risk=self.config.rollup_low_risk or self.policy_config.rollup_low_risk,
+            rollup_max_packages=self.config.rollup_max_packages or self.policy_config.rollup_max_packages,
         )
 
     def run(self, findings: list[Finding], workspace_dir: Path) -> list[RemediationOutcome]:
@@ -111,6 +113,8 @@ class RemediationOrchestrator:
             min_severity=self.config.min_severity,
             skip_unfixed_packages=self.config.skip_unfixed_packages,
             skip_unreachable=self.config.skip_unreachable,
+            rollup_low_risk=self.config.rollup_low_risk or self.policy_config.rollup_low_risk,
+            rollup_max_packages=self.config.rollup_max_packages or self.policy_config.rollup_max_packages,
         )
         if self.config.dedup_root_cause or self.policy_config.dedup_root_cause:
             fix_units, _ = analyze_root_causes(fix_units, workspace_dir)
