@@ -49,11 +49,14 @@ class GitLabSCM:
 
         branch_name = f"openremedy/{fix_unit.id.lower()}"
         if push_git:
-            _git(["checkout", "-B", branch_name], workspace_dir)
-            apply_edits(workspace_dir, patch)
-            _git(["add", "-A"], workspace_dir)
-            _git(["commit", "-m", f"fix(security): {patch.summary} [{fix_unit.id}]"], workspace_dir)
-            _git(["push", "--force-with-lease", "-u", "origin", branch_name], workspace_dir)
+            try:
+                _git(["checkout", "-B", branch_name, self.target_branch], workspace_dir)
+                apply_edits(workspace_dir, patch)
+                _git(["add", "-A"], workspace_dir)
+                _git(["commit", "-m", f"fix(security): {patch.summary} [{fix_unit.id}]"], workspace_dir)
+                _git(["push", "--force", "-u", "origin", branch_name], workspace_dir)
+            finally:
+                _git(["checkout", self.target_branch], workspace_dir)
 
         encoded_project = quote(self.project_path, safe="")
         title_prefix = "Draft: " if draft else ""

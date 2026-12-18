@@ -70,3 +70,9 @@ notifications:
 | `OPENREMEDY_GITLAB_WEBHOOK_TOKEN` | Secret token for `/webhooks/gitlab` |
 | `SLACK_WEBHOOK_URL` | Slack Incoming Webhook URL |
 | `JIRA_API_TOKEN` | Jira API token / PAT |
+
+## GitHub Actions: Triggering PR CI Checks
+
+GitHub intentionally prevents pull requests opened with the default workflow `${{ secrets.GITHUB_TOKEN }}` from triggering `on: pull_request` CI workflows (to prevent recursive workflow loops).
+
+If you want OpenRemedy PRs opened from GitHub Actions to automatically trigger your repository's PR test suite (and enable `openremedy watch-prs --self-heal` to monitor remote CI checks), authenticate `openremedy remediate --open-pr` with a **GitHub App installation token** (`GitHubAppTokenProvider` in `openremedy.core.auth` or `actions/create-github-app-token`) or a scoped fine-grained PAT stored in repository secrets.

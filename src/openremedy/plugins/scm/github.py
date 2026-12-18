@@ -58,11 +58,14 @@ class GitHubSCM:
             raise ValueError("GitHub token is required (set GITHUB_TOKEN or OPENREMEDY_GH_TOKEN).")
 
         branch_name = f"openremedy/{fix_unit.id.lower()}"
-        _git(["checkout", "-B", branch_name], workspace_dir)
-        apply_edits(workspace_dir, patch)
-        _git(["add", "-A"], workspace_dir)
-        _git(["commit", "-m", f"fix(security): {patch.summary} [{fix_unit.id}]"], workspace_dir)
-        _git(["push", "--force-with-lease", "-u", "origin", branch_name], workspace_dir)
+        try:
+            _git(["checkout", "-B", branch_name, self.base_branch], workspace_dir)
+            apply_edits(workspace_dir, patch)
+            _git(["add", "-A"], workspace_dir)
+            _git(["commit", "-m", f"fix(security): {patch.summary} [{fix_unit.id}]"], workspace_dir)
+            _git(["push", "--force", "-u", "origin", branch_name], workspace_dir)
+        finally:
+            _git(["checkout", self.base_branch], workspace_dir)
 
         body = render_pr_body(fix_unit, patch, verification)
         headers = {
@@ -77,12 +80,31 @@ class GitHubSCM:
             "body": body,
             "draft": draft,
         }
-        with httpx.Client(timeout=30.0) as client:
+        with httpx.Client(timeout=30.0, transport=self._transport) as client:
             resp = client.post(
                 f"{self.api_base_url}/repos/{self.repo}/pulls",
                 headers=headers,
                 json=payload,
             )
+            if resp.status_code == 422:
+                # PR already exists for this branch: update it idempotently
+                owner = self.repo.split("/")[0]
+                existing = client.get(
+                    f"{self.api_base_url}/repos/{self.repo}/pulls",
+                    headers=headers,
+                    params={"head": f"{owner}:{branch_name}", "state": "open"},
+                )
+                existing.raise_for_status()
+                items = existing.json()
+                if isinstance(items, list) and items:
+                    pr_num = items[0]["number"]
+                    upd = client.patch(
+                        f"{self.api_base_url}/repos/{self.repo}/pulls/{pr_num}",
+                        headers=headers,
+                        json={"title": payload["title"], "body": payload["body"]},
+                    )
+                    upd.raise_for_status()
+                    return str(items[0]["html_url"])
             resp.raise_for_status()
             return str(resp.json()["html_url"])
 

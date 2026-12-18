@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import defaultdict
 
 from openremedy.core.models import Domain, Finding, FixStrategy, FixUnit, Severity
@@ -154,11 +155,17 @@ def group_findings(
     return units
 
 
+def _version_tuple(ver: str) -> tuple[int, ...]:
+    nums = [int(p) for p in re.findall(r"\d+", ver)]
+    return tuple(nums) if nums else (0,)
+
+
 def _build_summary(domain: Domain, findings: list[Finding]) -> str:
     cves = sorted({f.cve_id for f in findings if f.cve_id})
     if domain == Domain.PACKAGE:
         pkg = findings[0].package_name or "dependency"
-        target_ver = next((f.fixed_version for f in findings if f.fixed_version), "latest safe")
+        fixed_versions = [f.fixed_version for f in findings if f.fixed_version]
+        target_ver = max(fixed_versions, key=_version_tuple) if fixed_versions else "latest safe"
         cve_str = f" ({', '.join(cves[:3])}{'...' if len(cves) > 3 else ''})" if cves else ""
         return f"Upgrade {pkg} to {target_ver}{cve_str}"
     if domain == Domain.CONTAINER:
