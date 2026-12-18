@@ -366,9 +366,26 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 A dedicated public playground repository — **[qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)** — validates the entire live pipeline on GitHub Actions with zero mocked scanners:
 
 - **Real Multi-Scanner Execution:** Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against vulnerable Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json` + `package-lock.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`) assets.
-- **Verified Live PR Creation & Idempotency:** Opens isolated, policy-checked Pull Requests (`#1`–`#8` across Terraform, Kubernetes, Node `lodash`, Python `urllib3`, Dockerfile, and Semgrep autofix) respecting auto-loaded `openremedy.yaml` (`max_prs_per_run: 8`) and updates existing PRs idempotently on re-runs.
+- **Verified Live PR Creation, Auto-Draft & Idempotency:** Opens isolated, policy-checked Pull Requests (`#1`–`#10` across Terraform, Kubernetes, Node `lodash`, Python `urllib3`/`requests`, Dockerfile, and Semgrep autofix) respecting auto-loaded `openremedy.yaml` (`max_prs_per_run: 8`, `auto_draft_min_risk: medium`) and updates existing PRs idempotently on re-runs.
+- **Pre-PR Blast Radius & Peer Conflict Detection:** Live PR `#7` (`urllib3 1.26.5 → 2.8.0`) automatically flagged **`CRITICAL`** blast risk, caught the exact sibling conflict with `requests==2.28.0` (`requests < 2.31 constrains urllib3 < 2.0`), separated verified checks from blind spots, and generated an interactive Pre-Merge Review Checklist.
 - **Live Ownership & Notifications:** Resolves team ownership from Backstage `catalog-info.yaml` and dispatches live Jira issue payloads (`DEMO-1`..`DEMO-8`) plus a Slack Block Kit summary (`#openremedy-demo`).
 - **Closed-Loop Feedback & OpenVEX:** Verified live with `openremedy watch-prs` and `openremedy sync-feedback --vex-out` — merging PR `#1` promoted the diff into `FixMemoryStore`, while closing PR `#3` with a dismissal comment emitted an **OpenVEX v0.2.0** `not_affected` statement for `CVE-2021-23337`.
+
+---
+
+## Control Plane UI & Pre-PR Blast Radius Explorer
+
+Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-contained, air-gap-friendly Control Plane dashboard at **`/ui`** (zero Node build step or external CDNs). Below are real captures populated directly from the live `qlucent/openremedy-demo-app` E2E run:
+
+### Control Plane Overview (`/ui`)
+*5-step protection pipeline, live KPI summary cards, Blast Radius risk distribution bar, quick risk filters, and tracked PR table with one-click impact inspection:*
+
+![OpenRemedy Control Plane Dashboard](docs/screenshots/control-plane-dashboard.png)
+
+### Pre-PR Blast Radius & Dependency Impact Drawer (`Inspect Impact`)
+*Clicking any PR opens its offline dependency & runtime analysis—highlighting peer compatibility conflicts (`requests==2.28.0` vs `urllib3 2.8.0`), runtime side-effects, verified checks vs. blind spots, and an interactive Pre-Merge Developer Checklist:*
+
+![OpenRemedy Blast Radius Impact Drawer](docs/screenshots/blast-radius-impact-drawer.png)
 
 ---
 
