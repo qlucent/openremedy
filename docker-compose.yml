@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: openremedy
+      POSTGRES_PASSWORD: ${OPENREMEDY_PG_PASSWORD:-openremedy}
+      POSTGRES_DB: openremedy
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openremedy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  openremedy-api:
+    build: .
+    image: ghcr.io/qlucent/openremedy:latest
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "8080:8080"
+    environment:
+      OPENREMEDY_DATABASE_URL: postgresql://openremedy:${OPENREMEDY_PG_PASSWORD:-openremedy}@postgres:5432/openremedy
+      OPENREMEDY_GITHUB_WEBHOOK_SECRET: ${OPENREMEDY_GITHUB_WEBHOOK_SECRET:-}
+      OPENREMEDY_GITLAB_WEBHOOK_TOKEN: ${OPENREMEDY_GITLAB_WEBHOOK_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  openremedy-worker:
+    build: .
+    image: ghcr.io/qlucent/openremedy:latest
+    command: ["worker", "--poll-interval", "5"]
+    environment:
+      OPENREMEDY_DATABASE_URL: postgresql://openremedy:${OPENREMEDY_PG_PASSWORD:-openremedy}@postgres:5432/openremedy
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - openremedy-api
+
+  webhook-sink:
+    profiles: ["demo"]
+    image: python:3.12-slim
+    command: ["python", "/app/webhook_sink.py"]
+    ports:
+      - "9099:9099"
+    volumes:
+      - ./deploy/webhook_sink.py:/app/webhook_sink.py:ro
+
+volumes:
+  pgdata:

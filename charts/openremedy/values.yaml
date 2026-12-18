@@ -1,0 +1,39 @@
+image:
+  repository: ghcr.io/qlucent/openremedy
+  tag: "v1.3.0"
+  pullPolicy: IfNotPresent
+
+api:
+  replicaCount: 2
+  port: 8080
+  maxOpenPrsPerRepo: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+worker:
+  replicaCount: 2
+  pollIntervalSeconds: 5
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
+service:
+  type: ClusterIP
+  port: 8080
+
+secrets:
+  # Existing Kubernetes Secret containing OPENREMEDY_DATABASE_URL, GITHUB_TOKEN / GitHub App keys, etc.
+  existingSecretName: "openremedy-secrets"
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
