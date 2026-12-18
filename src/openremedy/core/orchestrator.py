@@ -24,6 +24,7 @@ from openremedy.core.models import (
 )
 from openremedy.core.ownership import AssetOwner, OwnershipResolver
 from openremedy.core.poc_verifier import PoCVerifier, SecurityPoC
+from openremedy.core.root_cause import analyze_root_causes
 from openremedy.core.vex import VexStatement, apply_vex_filter
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin, SCMPlugin
@@ -41,6 +42,9 @@ class OrchestratorConfig:
     skip_unfixed_packages: bool = True
     skip_unreachable: bool = False
     verify_poc: bool = False
+    dedup_root_cause: bool = False
+    rollup_low_risk: bool = False
+    rollup_max_packages: int = 15
 
 
 class RemediationOrchestrator:
@@ -108,6 +112,8 @@ class RemediationOrchestrator:
             skip_unfixed_packages=self.config.skip_unfixed_packages,
             skip_unreachable=self.config.skip_unreachable,
         )
+        if self.config.dedup_root_cause or self.policy_config.dedup_root_cause:
+            fix_units, _ = analyze_root_causes(fix_units, workspace_dir)
         ecosystem_profile = detect_ecosystem(workspace_dir)
         codeowners = (
             CodeOwnersMatcher.from_repo(workspace_dir)

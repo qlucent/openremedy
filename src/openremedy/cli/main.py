@@ -171,10 +171,16 @@ def plan(
     govulncheck: Path | None = typer.Option(None, "--govulncheck", help="Optional `govulncheck -json` report"),
     skip_unreachable: bool = typer.Option(False, "--skip-unreachable", help="Skip proven-unreachable findings"),
     waivers: Path | None = typer.Option(None, "--waivers", help="YAML/JSON file of time-bound waivers"),
+    dedup_root_cause: bool = typer.Option(
+        False,
+        "--dedup-root-cause",
+        help="Collapse duplicate downstream PRs sharing the same base image, Terraform module, or parent POM",
+    ),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
+    from openremedy.core.root_cause import analyze_root_causes
     from openremedy.core.sla import apply_waiver_filter, load_waivers_file
 
     findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
@@ -202,6 +208,13 @@ def plan(
         min_severity=min_severity,
         skip_unreachable=skip_unreachable,
     )
+    if dedup_root_cause:
+        units, rc_res = analyze_root_causes(units, repo)
+        if rc_res.suppressed_downstream_units:
+            console.print(
+                f"[cyan]Root-Cause Routing collapsed {rc_res.suppressed_downstream_units} duplicate downstream FixUnit(s) "
+                f"across {len(rc_res.clusters)} shared upstream cluster(s).[/cyan]"
+            )
 
     suppressed_bits: list[str] = []
     if vex_res.suppressed:
@@ -297,6 +310,11 @@ def remediate(
         help="Regenerate native lockfiles (npm/go/poetry/cargo/bundle) when native toolchain is installed",
     ),
     waivers: Path | None = typer.Option(None, "--waivers", help="YAML/JSON file of time-bound waivers"),
+    dedup_root_cause: bool = typer.Option(
+        False,
+        "--dedup-root-cause",
+        help="Collapse duplicate downstream PRs sharing the same base image, Terraform module, or parent POM",
+    ),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -403,6 +421,7 @@ def remediate(
             skip_unfixed_packages=policy_cfg.skip_unfixed_packages,
             skip_unreachable=skip_unreachable or policy_cfg.skip_unreachable,
             verify_poc=verify_poc,
+            dedup_root_cause=dedup_root_cause or policy_cfg.dedup_root_cause,
         ),
     )
 
@@ -1261,6 +1280,42 @@ def sla_report(
         console.print(f"[green]Wrote SLA report to {markdown_out}[/green]")
     if fail_on_breach and summary["breached"] > 0:
         raise typer.Exit(code=2)
+
+
+@app.command("root-cause")
+def root_cause_cmd(
+    repo: Path = typer.Option(Path("."), "--repo", help="Local path to monorepo or workspace"),
+    trivy: list[Path] = typer.Option([], "--trivy"),
+    checkov: list[Path] = typer.Option([], "--checkov"),
+    sarif: list[Path] = typer.Option([], "--sarif"),
+    semgrep: list[Path] = typer.Option([], "--semgrep"),
+    upstream_map: Path | None = typer.Option(None, "--upstream-map", help="Optional YAML/JSON map of base image/module -> upstream repo"),
+    markdown_out: Path | None = typer.Option(None, "--markdown-out", help="Write Markdown root-cause report"),
+    min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
+) -> None:
+    """Detect shared upstream base images, Terraform modules, and parent POMs to prevent duplicate PRs."""
+    from openremedy.core.root_cause import (
+        analyze_root_causes,
+        load_upstream_map,
+        render_root_cause_markdown,
+    )
+
+    findings = _ingest_reports(sarif, trivy, semgrep=semgrep, checkov=checkov, repo_url=str(repo))
+    units = group_findings(findings, min_severity=min_severity)
+    up_map = load_upstream_map(upstream_map)
+    _, rc = analyze_root_causes(units, repo, upstream_map=up_map)
+
+    console.print(
+        f"[bold]Root-Cause Routing:[/bold] {rc.original_fix_units} FixUnits -> "
+        f"[green]{rc.deduplicated_fix_units}[/green] "
+        f"({rc.suppressed_downstream_units} duplicate downstream PR(s) prevented across {len(rc.clusters)} cluster(s))"
+    )
+    for c in rc.clusters:
+        console.print(f"  [cyan]{c.root_id}[/cyan] ({c.root_type}): {c.recommendation}")
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(render_root_cause_markdown(rc), encoding="utf-8")
+        console.print(f"[green]Wrote root-cause report to {markdown_out}[/green]")
 
 
 if __name__ == "__main__":
