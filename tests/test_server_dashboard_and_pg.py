@@ -57,6 +57,47 @@ def test_dashboard_ui_renders_and_escapes_xss(tmp_path: Path) -> None:
     assert prs[0]["impact"]["peer_conflicts"] == ["requests==2.28.0 constrains urllib3<2.0"]
 
 
+def test_control_plane_pr_ingest_api_auth_and_diff_viewer(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "auth.db", api_token="secret-tok-123")
+
+    async def _run() -> tuple[httpx.Response, httpx.Response, httpx.Response]:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            unauth = await client.post(
+                "/api/v1/prs",
+                json={
+                    "pr_url": "https://github.com/acme/demo/pull/7",
+                    "repo_url": "https://github.com/acme/demo",
+                    "fix_unit_id": "FIX-DIFF",
+                },
+            )
+            ok = await client.post(
+                "/api/v1/prs",
+                headers={"Authorization": "Bearer secret-tok-123"},
+                json={
+                    "pr_url": "https://github.com/acme/demo/pull/7",
+                    "repo_url": "https://github.com/acme/demo",
+                    "fix_unit_id": "FIX-DIFF",
+                    "domain": "package",
+                    "risk_level": "critical",
+                    "draft": True,
+                    "patch_diff": "--- a/requirements.txt\n+++ b/requirements.txt\n-urllib3==1.26.5\n+urllib3==2.8.0\n",
+                },
+            )
+            ui = await client.get("/ui")
+            return unauth, ok, ui
+
+    unauth, ok, ui = asyncio.run(_run())
+    assert unauth.status_code == 401
+    assert ok.status_code == 201
+    assert "Proposed Patch Diff" in ui.text
+    assert "urllib3==2.8.0" in ui.text
+    # Ensure static vanity benchmark percentages are gone from live coverage cards
+    assert "94.4%" not in ui.text
+
+
 def test_postgres_job_store_uses_skip_locked_and_factory_routes_backends(tmp_path: Path) -> None:
     executed_sql: list[str] = []
 

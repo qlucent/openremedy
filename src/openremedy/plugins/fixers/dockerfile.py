@@ -22,7 +22,7 @@ class DockerfileFixer:
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
         return fix_unit.domain in {Domain.CONTAINER, Domain.IAC} and any(
-            f.manifest_path and "dockerfile" in f.manifest_path.lower()
+            "dockerfile" in ((f.manifest_path or (f.location.file_path if f.location else "")).lower())
             for f in fix_unit.findings
         )
 
@@ -34,9 +34,9 @@ class DockerfileFixer:
     ) -> PatchProposal | None:
         dockerfile_rel = next(
             (
-                f.manifest_path
+                (f.manifest_path or (f.location.file_path if f.location else ""))
                 for f in fix_unit.findings
-                if f.manifest_path and "dockerfile" in f.manifest_path.lower()
+                if "dockerfile" in ((f.manifest_path or (f.location.file_path if f.location else "")).lower())
             ),
             "Dockerfile",
         )
@@ -49,20 +49,21 @@ class DockerfileFixer:
         applied_reasons: list[str] = []
 
         rule_ids = {(f.rule_id or "").upper() for f in fix_unit.findings}
+        raw_rules_low = " ".join((f.rule_id or "").lower() for f in fix_unit.findings)
 
-        if rule_ids & _ADD_COPY_RULE_IDS:
+        if rule_ids & _ADD_COPY_RULE_IDS or "add-instead-of-copy" in raw_rules_low:
             replaced = re.sub(r"(?m)^ADD\s+(?!https?://)", "COPY ", updated)
             if replaced != updated:
                 updated = replaced
                 applied_reasons.append("Replaced ADD with COPY for local files (DS005)")
 
-        if rule_ids & _SUDO_RULE_IDS:
+        if rule_ids & _SUDO_RULE_IDS or "no-sudo" in raw_rules_low:
             replaced = re.sub(r"(?m)^(RUN\s+.*)\bsudo\s+", r"\1", updated)
             if replaced != updated:
                 updated = replaced
                 applied_reasons.append("Removed redundant sudo from RUN instruction (DS010)")
 
-        if rule_ids & _APT_RECOMMENDS_RULE_IDS:
+        if rule_ids & _APT_RECOMMENDS_RULE_IDS or "no-install-recommends" in raw_rules_low:
             replaced = re.sub(
                 r"(apt-get\s+install\b(?![^\n]*--no-install-recommends))",
                 r"\1 --no-install-recommends",
@@ -72,14 +73,16 @@ class DockerfileFixer:
                 updated = replaced
                 applied_reasons.append("Added --no-install-recommends to apt-get install (DS029)")
 
-        if rule_ids & _HEALTHCHECK_RULE_IDS and not re.search(r"(?mi)^\s*HEALTHCHECK\b", updated):
+        if (rule_ids & _HEALTHCHECK_RULE_IDS or "healthcheck" in raw_rules_low) and not re.search(
+            r"(?mi)^\s*HEALTHCHECK\b", updated
+        ):
             updated = _inject_before_entrypoint(
                 updated,
                 ["HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD exit 0"],
             )
             applied_reasons.append("Added HEALTHCHECK instruction (DS026)")
 
-        if rule_ids & _NONROOT_RULE_IDS and not _has_nonroot_user(updated):
+        if (rule_ids & _NONROOT_RULE_IDS or "missing-user" in raw_rules_low) and not _has_nonroot_user(updated):
             updated = _inject_nonroot_user(updated)
             applied_reasons.append("Added non-root USER instruction (DS002)")
 

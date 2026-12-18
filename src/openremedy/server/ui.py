@@ -509,6 +509,15 @@ def render_dashboard_html(
     .check-done {{ text-decoration: line-through; color: var(--muted); }}
     .progress-bar {{ height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin: 0.45rem 0 0.65rem; }}
     .progress-fill {{ height: 100%; background: linear-gradient(90deg, #2563eb, #16a34a); width: 0%; transition: width 0.2s; }}
+    .diff-box {{
+      background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 0.65rem 0.75rem;
+      overflow-x: auto; max-height: 290px; overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; line-height: 1.45;
+    }}
+    .diff-line {{ white-space: pre; padding: 0 4px; border-radius: 2px; }}
+    .diff-add {{ background: rgba(22,163,74,0.22); color: #86efac; }}
+    .diff-del {{ background: rgba(220,38,38,0.24); color: #fca5a5; }}
+    .diff-hunk {{ background: rgba(56,189,248,0.16); color: #7dd3fc; font-weight: 600; }}
   </style>
 </head>
 <body>
@@ -682,86 +691,86 @@ def render_dashboard_html(
         </div>
 
         <div class="sec-title">
-          <span>Scanner &amp; Integration Coverage by Category</span>
-          <span class="sec-sub">Live ingestion, verification sandboxes, ownership routing &amp; SCM automation</span>
+          <span>Live Remediation Telemetry by Domain &amp; Control</span>
+          <span class="sec-sub">Computed directly from tracked PRs, blast-radius reports, and control-plane jobs</span>
         </div>
         <div class="cov-grid">
           <div class="cov-card">
             <div class="cov-head">
               <div>
                 <div class="cov-name">Packages &amp; Lockfiles (SCA)</div>
-                <div class="cov-tool">TRIVY &middot; GRYPE &middot; 9 ECOSYSTEMS</div>
+                <div class="cov-tool">TRIVY &middot; GRYPE &middot; CO-UPGRADE</div>
               </div>
-              <span class="tag healthy">Healthy</span>
+              <span class="tag {'healthy' if dom_counts['package'] else 'muted'}">{'Active' if dom_counts['package'] else 'Standby'}</span>
             </div>
-            <div class="cov-stat blue">94.4%</div>
-            <div class="cov-desc">Verified SCA elimination across Python, Node, Ruby &amp; Go benchmarks + offline peer-conflict checks.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:94.4%"></div></div>
+            <div class="cov-stat blue">{dom_counts['package']} PR(s)</div>
+            <div class="cov-desc">{dom_high_risk['package']} high/crit blast risk &middot; {total_conflicts} peer conflict(s) detected across tracked manifests.</div>
+            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round(dom_counts['package'] * 100 / max(total_prs, 1)))}%"></div></div>
           </div>
 
           <div class="cov-card">
             <div class="cov-head">
               <div>
                 <div class="cov-name">Containers &amp; IaC Hardening</div>
-                <div class="cov-tool">CHECKOV &middot; TRIVY CONFIG</div>
+                <div class="cov-tool">CHECKOV &middot; TRIVY CONFIG &middot; DOCKER</div>
               </div>
-              <span class="tag healthy">Healthy</span>
+              <span class="tag {'healthy' if (dom_counts['container'] + dom_counts['iac']) else 'muted'}">{'Active' if (dom_counts['container'] + dom_counts['iac']) else 'Standby'}</span>
             </div>
-            <div class="cov-stat blue">65.7%</div>
-            <div class="cov-desc">Structural Terraform HCL, multi-doc Kubernetes YAML &amp; Dockerfile hardening with runtime side-effect checks.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:65.7%"></div></div>
+            <div class="cov-stat blue">{dom_counts['container'] + dom_counts['iac']} PR(s)</div>
+            <div class="cov-desc">{dom_counts['iac']} IaC (Terraform/K8s) + {dom_counts['container']} Container PR(s) &middot; {dom_high_risk['container'] + dom_high_risk['iac']} high/crit risk.</div>
+            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round((dom_counts['container'] + dom_counts['iac']) * 100 / max(total_prs, 1)))}%"></div></div>
           </div>
 
           <div class="cov-card">
             <div class="cov-head">
               <div>
                 <div class="cov-name">Static Analysis (SAST)</div>
-                <div class="cov-tool">SEMGREP &middot; CODEQL SARIF</div>
+                <div class="cov-tool">SEMGREP &middot; CODEQL &middot; LLM FALLBACK</div>
               </div>
-              <span class="tag healthy">Healthy</span>
+              <span class="tag {'healthy' if dom_counts['code'] else 'muted'}">{'Active' if dom_counts['code'] else 'Standby'}</span>
             </div>
-            <div class="cov-stat blue">100%</div>
-            <div class="cov-desc">Byte-offset Semgrep autofix + PoC-verified LLM agentic fallback with anti-cheat policy guard.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:100%"></div></div>
+            <div class="cov-stat blue">{dom_counts['code']} PR(s)</div>
+            <div class="cov-desc">{dom_high_risk['code']} high/crit code PR(s) &middot; AST caller, signature &amp; unit-test coverage verified offline.</div>
+            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round(dom_counts['code'] * 100 / max(total_prs, 1)))}%"></div></div>
           </div>
 
           <div class="cov-card">
             <div class="cov-head">
               <div>
-                <div class="cov-name">SCM &amp; Closed-Loop PR Ops</div>
-                <div class="cov-tool">GITHUB / GHE &middot; GITLAB</div>
+                <div class="cov-name">Pre-PR Blast Radius Coverage</div>
+                <div class="cov-tool">IMPACT ANALYZER &middot; AUTO-DRAFT GATE</div>
               </div>
-              <span class="tag healthy">Healthy</span>
+              <span class="tag {'healthy' if inspected_pct >= 90 else 'partial'}">{'Healthy' if inspected_pct >= 90 else 'Partial'}</span>
             </div>
             <div class="cov-stat green">{inspected_pct}%</div>
-            <div class="cov-desc">Isolated PR branches, idempotent updates, auto-draft risk gate, <code>watch-prs</code> &amp; OpenVEX rejection sync.</div>
+            <div class="cov-desc">{inspected_prs} of {total_prs} tracked PR(s) carry full impact reports &middot; {total_warnings} runtime warning(s) surfaced.</div>
             <div class="cov-bar"><div class="cov-fill green" style="width:{inspected_pct}%"></div></div>
           </div>
 
           <div class="cov-card">
             <div class="cov-head">
               <div>
-                <div class="cov-name">Ownership &amp; Notifications</div>
-                <div class="cov-tool">BACKSTAGE &middot; JIRA &middot; SLACK</div>
+                <div class="cov-name">Closed-Loop Merge &amp; OpenVEX</div>
+                <div class="cov-tool">FIX-MEMORY &middot; OPENVEX V0.2.0</div>
               </div>
-              <span class="tag healthy">Healthy</span>
+              <span class="tag {'healthy' if (int(metrics['merged_prs']) + int(metrics['vex_suppressed_total'])) > 0 else 'muted'}">{'Learning' if (int(metrics['merged_prs']) + int(metrics['vex_suppressed_total'])) > 0 else 'Ready'}</span>
             </div>
-            <div class="cov-stat green">Active</div>
-            <div class="cov-desc">Layered OCI &rarr; Backstage <code>catalog-info.yaml</code> &rarr; <code>asset-map.yaml</code> routing with cross-service consumer lookup.</div>
-            <div class="cov-bar"><div class="cov-fill green" style="width:100%"></div></div>
+            <div class="cov-stat green">{merge_pct}%</div>
+            <div class="cov-desc">{int(metrics['merged_prs'])} merged into Fix-Memory &middot; {int(metrics['rejected_prs'])} rejected &middot; {int(metrics['vex_suppressed_total'])} VEX suppressed.</div>
+            <div class="cov-bar"><div class="cov-fill green" style="width:{min(100, merge_pct)}%"></div></div>
           </div>
 
           <div class="cov-card">
             <div class="cov-head">
               <div>
-                <div class="cov-name">Local LLM / vLLM Fallback</div>
-                <div class="cov-tool">OLLAMA &middot; VLLM &middot; OPENAI-COMPAT</div>
+                <div class="cov-name">Pipeline Jobs &amp; Rate Limiter</div>
+                <div class="cov-tool">WORKER QUEUE &middot; WEBHOOKS</div>
               </div>
-              <span class="tag partial">Optional</span>
+              <span class="tag {'healthy' if int(metrics['jobs_total']) > 0 else 'partial'}">{'Healthy' if int(metrics['jobs_total']) > 0 else 'Idle'}</span>
             </div>
-            <div class="cov-stat amber">Zero-GPU First</div>
-            <div class="cov-desc">Deterministic fixers run without GPUs; attach Ollama or self-hosted vLLM for complex SAST refactoring.</div>
-            <div class="cov-bar"><div class="cov-fill amber" style="width:75%"></div></div>
+            <div class="cov-stat amber">{int(metrics['jobs_total'])} Job(s)</div>
+            <div class="cov-desc">{int(metrics.get('jobs_by_status', {}).get('completed', 0))} completed &middot; {int(metrics.get('jobs_by_status', {}).get('failed', 0))} failed &middot; Cap {int(max_open_prs_per_repo)} open PRs/repo.</div>
+            <div class="cov-bar"><div class="cov-fill amber" style="width:{round(int(metrics.get('jobs_by_status', {}).get('completed', 0)) * 100 / max(int(metrics['jobs_total']), 1)) if int(metrics['jobs_total']) else 0}%"></div></div>
           </div>
         </div>
 
@@ -1119,6 +1128,31 @@ def render_dashboard_html(
           box.appendChild(lbl);
         }});
         body.appendChild(box);
+      }}
+
+      if (pr.patch_diff && pr.patch_diff.trim()) {{
+        const dbox = document.createElement('div');
+        dbox.className = 'd-card';
+        const dh = document.createElement('h3');
+        dh.textContent = 'Proposed Patch Diff';
+        dbox.appendChild(dh);
+        const dp = document.createElement('p');
+        dp.className = 'desc';
+        dp.textContent = 'Exact unified diff verified prior to opening this pull request.';
+        dbox.appendChild(dp);
+        const pre = document.createElement('div');
+        pre.className = 'diff-box';
+        pr.patch_diff.split('\\n').forEach((line) => {{
+          const row = document.createElement('div');
+          row.className = 'diff-line';
+          if (line.startsWith('+') && !line.startsWith('+++')) row.className += ' diff-add';
+          else if (line.startsWith('-') && !line.startsWith('---')) row.className += ' diff-del';
+          else if (line.startsWith('@@')) row.className += ' diff-hunk';
+          row.textContent = line;
+          pre.appendChild(row);
+        }});
+        dbox.appendChild(pre);
+        body.appendChild(dbox);
       }}
 
       document.getElementById('impact-drawer').classList.add('open');

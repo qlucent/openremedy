@@ -90,6 +90,43 @@ def _load_vex_files(vex_paths: list[Path]) -> list[VexStatement]:
     return statements
 
 
+def _publish_outcomes_to_control_plane(
+    *,
+    control_plane_url: str,
+    token: str | None,
+    repo_url: str,
+    outcomes: list,
+) -> int:
+    """Stream opened/verified PRs, diffs, and Blast Radius ImpactReports to `POST /api/v1/prs`."""
+    import httpx
+
+    base = control_plane_url.rstrip("/")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    sent = 0
+    with httpx.Client(timeout=15.0) as client:
+        for o in outcomes:
+            if o.status not in {"pr_opened", "dry_run_verified"} or not o.pr_url:
+                continue
+            payload = {
+                "pr_url": o.pr_url,
+                "repo_url": repo_url,
+                "fix_unit_id": o.fix_unit.id,
+                "severity": o.fix_unit.max_severity.value,
+                "domain": o.fix_unit.domain.value,
+                "risk_level": o.impact.risk_level.value if o.impact else "low",
+                "draft": bool(o.draft),
+                "impact": o.impact.model_dump() if o.impact else {},
+                "patch_diff": o.patch.diff if o.patch else "",
+            }
+            try:
+                resp = client.post(f"{base}/api/v1/prs", json=payload, headers=headers)
+                if resp.status_code < 300:
+                    sent += 1
+            except httpx.HTTPError:
+                continue
+    return sent
+
+
 @app.command()
 def version() -> None:
     """Show OpenRemedy version."""
@@ -210,6 +247,23 @@ def remediate(
     jira_project: str | None = typer.Option(None, "--jira-project", help="Jira project key"),
     jira_email: str | None = typer.Option(None, "--jira-email", help="Jira email for Basic Auth"),
     jira_token: str | None = typer.Option(None, "--jira-token", envvar="JIRA_API_TOKEN"),
+    control_plane_url: str | None = typer.Option(
+        None,
+        "--control-plane-url",
+        envvar="OPENREMEDY_CONTROL_PLANE_URL",
+        help="Optional OpenRemedy Control Plane URL to stream PRs, diffs & impact reports into /ui",
+    ),
+    control_plane_token: str | None = typer.Option(
+        None,
+        "--control-plane-token",
+        envvar="OPENREMEDY_API_TOKEN",
+        help="Optional Bearer token for --control-plane-url",
+    ),
+    sync_lockfiles: bool = typer.Option(
+        True,
+        "--sync-lockfiles/--no-sync-lockfiles",
+        help="Regenerate native lockfiles (npm/go/poetry/cargo/bundle) when native toolchain is installed",
+    ),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -237,7 +291,7 @@ def remediate(
 
     fix_memory = FixMemoryStore(memory_file) if memory_file else None
     fixers = {
-        "deterministic_bump": DeterministicBumpFixer(),
+        "deterministic_bump": DeterministicBumpFixer(sync_lockfiles=sync_lockfiles),
         "dockerfile_fix": DockerfileFixer(),
         "iac_fix": IaCHardeningFixer(),
         "semgrep_autofix": SemgrepAutofixFixer(),
@@ -319,6 +373,13 @@ def remediate(
         jira_project=jira_project or policy_cfg.notifications.jira_project,
         jira_email=jira_email or policy_cfg.notifications.jira_email,
     )
+    if control_plane_url:
+        _publish_outcomes_to_control_plane(
+            control_plane_url=control_plane_url,
+            token=control_plane_token,
+            repo_url=effective_repo,
+            outcomes=outcomes,
+        )
     table = Table(title="OpenRemedy Remediation Results")
     table.add_column("FixUnit", style="cyan")
     table.add_column("Status")

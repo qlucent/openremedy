@@ -110,7 +110,8 @@ def test_live_benchmark_runner_computes_real_pre_post_delta(tmp_path: Path) -> N
     assert report.total_post_findings == 0
     assert report.total_eliminated == 3
     assert report.overall_reduction_pct == 100.0
-    assert report.total_verified_patches == 3
+    # urllib3 2.x + requests co-upgraded in 1 atomic patch + main.tf = 2 patches clearing all 3 findings
+    assert report.total_verified_patches == 2
 
     md = render_live_markdown_summary(report)
     assert "| `local-mixed` |" in md

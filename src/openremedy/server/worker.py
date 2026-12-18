@@ -102,6 +102,7 @@ def default_job_executor(job: dict[str, Any]) -> dict[str, Any]:
             "risk_level": o.impact.risk_level.value if o.impact else "low",
             "draft": o.draft,
             "impact": o.impact.model_dump() if o.impact else {},
+            "patch_diff": o.patch.diff if o.patch else "",
         }
         for o in outcomes
         if o.status in {"pr_opened", "dry_run_verified"} and o.pr_url
@@ -153,6 +154,7 @@ class RemediationWorker:
                     risk_level=str(pr.get("risk_level", "low")),
                     draft=bool(pr.get("draft", False)),
                     impact=pr.get("impact") if isinstance(pr.get("impact"), dict) else None,
+                    patch_diff=str(pr.get("patch_diff") or ""),
                 )
             self.store.update_job(
                 job_id=job_id,

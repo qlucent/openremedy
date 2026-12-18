@@ -206,60 +206,94 @@ class ImpactAnalyzer:
         edited_paths: list[str],
         report: ImpactReport,
     ) -> None:
-        pkg = next((f.package_name for f in fix_unit.findings if f.package_name), "")
-        installed = next((f.installed_version for f in fix_unit.findings if f.installed_version), "")
-        fixed_candidates = [f.fixed_version for f in fix_unit.findings if f.fixed_version]
-        fixed = _highest_version(fixed_candidates) or ""
-        bump = classify_semver_bump(installed, fixed) if installed and fixed else "unknown"
-        report.semver_bump = bump
+        # Collect every package upgraded in this FixUnit (supports atomic co-upgrades)
+        pkg_upgrades: dict[str, tuple[str, str]] = {}
+        for f in fix_unit.findings:
+            if not f.package_name:
+                continue
+            p_key = f.package_name.lower()
+            inst = f.installed_version or ""
+            fix_v = f.fixed_version or ""
+            prev = pkg_upgrades.get(p_key)
+            if prev is None:
+                pkg_upgrades[p_key] = (inst, fix_v)
+            else:
+                best_fix = _highest_version([v for v in (prev[1], fix_v) if v]) or ""
+                pkg_upgrades[p_key] = (prev[0] or inst, best_fix)
 
-        # Direct vs. transitive & reverse dependency parents + sibling constraints
-        dep_type, parents, sibling_versions, peer_conflicts = _inspect_manifests_for_package(
-            workspace_dir, files, pkg, fixed, edited_paths
-        )
-        report.dependency_type = dep_type
-        report.parent_dependencies = _dedupe(parents)
-        report.peer_conflicts = _dedupe(peer_conflicts)
+        if not pkg_upgrades:
+            return
 
-        # Monorepo sibling manifests pinning the same package
+        co_upgraded_targets = {k: v[1] for k, v in pkg_upgrades.items() if v[1]}
+        all_parents: list[str] = []
+        all_conflicts: list[str] = []
+        all_siblings: list[str] = []
+        all_calls: list[str] = []
+        all_downstream: list[str] = []
+        dep_types: list[str] = []
+        bumps: list[str] = []
+        ver_parts: list[str] = []
         edited_norm = {p.replace("\\", "/").lstrip("./") for p in edited_paths}
-        siblings = _find_sibling_manifests(workspace_dir, files, pkg, edited_norm)
-        report.sibling_manifests = _dedupe(siblings)
-
-        # Code call-sites & 2-hop downstream modules
-        call_sites, downstream = _find_package_call_sites_and_downstream(workspace_dir, files, pkg)
-        report.code_call_sites = _dedupe(call_sites)
-        report.downstream_modules = _dedupe(downstream)
-
-        dep_label = f"{dep_type.capitalize()} " if dep_type else ""
-        ver_part = f"{pkg} {installed} -> {fixed}" if installed and fixed else (pkg or "package")
-        report.change_type = f"{dep_label}Package Upgrade ({bump.upper()}: {ver_part})"
-
-        # Risk scoring
         risk = ImpactRisk.LOW
-        if bump == "major":
-            risk = _max_risk(risk, ImpactRisk.HIGH)
-            report.runtime_warnings.append(
-                f"Major version jump for `{pkg}` ({installed} -> {fixed}); review breaking API changes and deprecations."
+
+        for pkg, (installed, fixed) in sorted(pkg_upgrades.items()):
+            bump = classify_semver_bump(installed, fixed) if installed and fixed else "unknown"
+            bumps.append(bump)
+            ver_parts.append(f"{pkg} {installed} -> {fixed}" if installed and fixed else pkg)
+
+            dep_type, parents, sibling_versions, peer_conflicts, resolved_notes = _inspect_manifests_for_package(
+                workspace_dir,
+                files,
+                pkg,
+                fixed,
+                edited_paths,
+                co_upgraded_targets=co_upgraded_targets,
             )
-        elif bump == "minor":
-            if call_sites or parents or sibling_versions:
+            if dep_type:
+                dep_types.append(dep_type)
+            all_parents.extend(parents)
+            all_conflicts.extend(peer_conflicts)
+            report.verified_checks.extend(resolved_notes)
+
+            all_siblings.extend(_find_sibling_manifests(workspace_dir, files, pkg, edited_norm))
+            calls, down = _find_package_call_sites_and_downstream(workspace_dir, files, pkg)
+            all_calls.extend(calls)
+            all_downstream.extend(down)
+
+            if bump == "major":
+                risk = _max_risk(risk, ImpactRisk.HIGH)
+                report.runtime_warnings.append(
+                    f"Major version jump for `{pkg}` ({installed} -> {fixed}); review breaking API changes and deprecations."
+                )
+            elif bump == "minor" and (calls or parents or sibling_versions):
                 risk = _max_risk(risk, ImpactRisk.MEDIUM)
-        elif bump == "patch":
-            risk = _max_risk(risk, ImpactRisk.LOW)
+
+        report.semver_bump = "major" if "major" in bumps else ("minor" if "minor" in bumps else (bumps[0] if bumps else ""))
+        report.dependency_type = "direct" if "direct" in dep_types else (dep_types[0] if dep_types else "")
+        report.parent_dependencies = _dedupe(all_parents)
+        report.peer_conflicts = _dedupe(all_conflicts)
+        report.sibling_manifests = _dedupe(all_siblings)
+        report.code_call_sites = _dedupe(all_calls)
+        report.downstream_modules = _dedupe(all_downstream)
+
+        if len(pkg_upgrades) > 1:
+            report.change_type = f"Coordinated Co-Upgrade ({report.semver_bump.upper()}: {' + '.join(ver_parts)})"
+        else:
+            dep_label = f"{report.dependency_type.capitalize()} " if report.dependency_type else ""
+            report.change_type = f"{dep_label}Package Upgrade ({report.semver_bump.upper()}: {ver_parts[0]})"
 
         if report.peer_conflicts:
             risk = _max_risk(risk, ImpactRisk.CRITICAL)
             for conflict in report.peer_conflicts:
                 report.runtime_warnings.append(f"Peer/sibling dependency conflict: {conflict}")
 
-        if len(call_sites) >= 5 and bump in {"minor", "major"}:
+        if len(report.code_call_sites) >= 5 and report.semver_bump in {"minor", "major"}:
             risk = _max_risk(risk, ImpactRisk.HIGH)
 
         if report.sibling_manifests:
             risk = _max_risk(risk, ImpactRisk.MEDIUM)
             report.runtime_warnings.append(
-                f"`{pkg}` is also referenced in {len(report.sibling_manifests)} sibling manifest(s); verify version consistency across services."
+                f"Upgraded package(s) are also referenced in {len(report.sibling_manifests)} sibling manifest(s); verify version consistency across services."
             )
 
         report.risk_level = _max_risk(report.risk_level, risk)
@@ -570,15 +604,18 @@ def _inspect_manifests_for_package(
     pkg: str,
     fixed_version: str,
     edited_paths: list[str],
-) -> tuple[str, list[str], dict[str, str], list[str]]:
+    co_upgraded_targets: dict[str, str] | None = None,
+) -> tuple[str, list[str], dict[str, str], list[str], list[str]]:
     if not pkg:
-        return "", [], {}, []
+        return "", [], {}, [], []
 
     pkg_l = pkg.lower()
+    co_targets = {k.lower(): v for k, v in (co_upgraded_targets or {}).items()}
     dep_type = ""
     parents: list[str] = []
     siblings: dict[str, str] = {}
     conflicts: list[str] = []
+    resolved_notes: list[str] = []
     new_tuple = parse_semver_tuple(fixed_version) if fixed_version else None
 
     # 1. Python requirements.txt / pyproject.toml
@@ -661,10 +698,18 @@ def _inspect_manifests_for_package(
                 if m6 and cur_parent and m6.group(1).lower() == pkg_l:
                     parents.append(cur_parent)
 
-    # 5. Built-in offline peer/sibling compatibility rules
+    # 5. Built-in offline peer/sibling compatibility rules (aware of co-upgraded siblings in the same PR)
     if new_tuple:
         for rule_pkg, min_major, sib_pkg, max_incompat, guidance in _KNOWN_PEER_CONFLICTS:
             if pkg_l == rule_pkg and new_tuple[0] >= min_major and sib_pkg in siblings:
+                co_ver_str = co_targets.get(sib_pkg)
+                co_ver = parse_semver_tuple(co_ver_str) if co_ver_str else None
+                if co_ver is not None and co_ver > max_incompat:
+                    parents.append(f"{sib_pkg}->{co_ver_str} (co-upgraded)")
+                    resolved_notes.append(
+                        f"Co-upgraded sibling `{sib_pkg}` to `{co_ver_str}` in this PR (resolves `{pkg}` {fixed_version} constraint)."
+                    )
+                    continue
                 sib_ver = parse_semver_tuple(siblings[sib_pkg])
                 if sib_ver is not None and sib_ver <= max_incompat:
                     parents.append(f"{sib_pkg}=={siblings[sib_pkg]}")
@@ -673,7 +718,7 @@ def _inspect_manifests_for_package(
     if not dep_type:
         dep_type = "transitive" if parents else ("direct" if edited_paths else "")
 
-    return dep_type, parents, siblings, conflicts
+    return dep_type, parents, siblings, conflicts, resolved_notes
 
 
 def _npm_range_conflicts_major(dep_range: str, new_major: int) -> bool:

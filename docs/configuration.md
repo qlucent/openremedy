@@ -72,6 +72,8 @@ notifications:
 | `OPENREMEDY_DB_PATH` | SQLite database path when `OPENREMEDY_DATABASE_URL` is unset |
 | `OPENREMEDY_GITHUB_WEBHOOK_SECRET` | HMAC-SHA256 secret for `/webhooks/github` |
 | `OPENREMEDY_GITLAB_WEBHOOK_TOKEN` | Secret token for `/webhooks/gitlab` |
+| `OPENREMEDY_API_TOKEN` | Optional Bearer token protecting `POST /api/v1/jobs` and `POST /api/v1/prs` |
+| `OPENREMEDY_CONTROL_PLANE_URL` | Optional Control Plane base URL for CLI/CI `--control-plane-url` telemetry streaming |
 | `SLACK_WEBHOOK_URL` | Slack Incoming Webhook URL |
 | `JIRA_API_TOKEN` | Jira API token / PAT |
 

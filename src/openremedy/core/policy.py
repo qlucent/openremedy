@@ -31,6 +31,27 @@ DEFAULT_FORBIDDEN_FILES: tuple[str, ...] = (
     ".gitlab-ci.yml",
 )
 
+_LOCKFILE_BASENAMES: frozenset[str] = frozenset(
+    {
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "cargo.lock",
+        "gemfile.lock",
+        "go.sum",
+        "composer.lock",
+        "packages.lock.json",
+        "gradle.lockfile",
+    }
+)
+
+
+def _is_lockfile(file_path: str) -> bool:
+    name = file_path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in _LOCKFILE_BASENAMES
+
 TEST_ASSERTION_PATTERNS: tuple[str, ...] = (
     r"\bassert\b",
     r"\bassertEquals\b",
@@ -65,6 +86,7 @@ class PatchPolicyGuard:
         changed_files: list[str] = []
         added_lines = 0
         removed_lines = 0
+        non_lockfile_changed = 0
         current_file = ""
 
         for raw_line in diff_text.splitlines():
@@ -86,6 +108,8 @@ class PatchPolicyGuard:
 
             if raw_line.startswith("+") and not raw_line.startswith("+++"):
                 added_lines += 1
+                if not _is_lockfile(current_file):
+                    non_lockfile_changed += 1
                 added_body = raw_line[1:]
                 for pattern, reason in self.config.forbidden_added_patterns:
                     if re.search(pattern, added_body, flags=re.IGNORECASE):
@@ -102,6 +126,8 @@ class PatchPolicyGuard:
 
             elif raw_line.startswith("-") and not raw_line.startswith("---"):
                 removed_lines += 1
+                if not _is_lockfile(current_file):
+                    non_lockfile_changed += 1
                 removed_body = raw_line[1:]
                 if self.config.block_test_assertion_deletions and _is_test_file(current_file):
                     for pattern in TEST_ASSERTION_PATTERNS:
@@ -114,9 +140,9 @@ class PatchPolicyGuard:
         total_changed_lines = added_lines + removed_lines
         if total_changed_lines == 0:
             violations.append("Patch diff is empty (no effective changes).")
-        if total_changed_lines > self.config.max_diff_lines:
+        if non_lockfile_changed > self.config.max_diff_lines:
             violations.append(
-                f"Diff exceeds max_diff_lines ({total_changed_lines} > {self.config.max_diff_lines})."
+                f"Diff exceeds max_diff_lines ({non_lockfile_changed} > {self.config.max_diff_lines})."
             )
         if len(changed_files) > self.config.max_changed_files:
             violations.append(

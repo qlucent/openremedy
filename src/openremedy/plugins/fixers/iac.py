@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import io
 import re
 from pathlib import Path
 from typing import Any
@@ -10,6 +12,18 @@ import yaml
 
 from openremedy.core.models import Domain, FileEdit, FixUnit, PatchProposal
 from openremedy.plugins.fixers.deterministic import make_unified_diff
+
+try:
+    from ruamel.yaml import YAML as _RuamelYAML
+except ImportError:  # pragma: no cover - optional fallback when ruamel.yaml is not installed
+    _RuamelYAML = None
+
+
+class _NoAliasSafeDumper(yaml.SafeDumper):
+    """YAML SafeDumper that never emits &id001 / *id001 anchors."""
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
 
 # Regex fallback rules for in-place Terraform attribute fixes
 _TF_INPLACE_RULES: tuple[tuple[set[str], str, str, str], ...] = (
@@ -471,15 +485,42 @@ def _find_matching_brace(text: str, open_idx: int) -> int | None:
     return None
 
 
+def _normalize_semgrep_k8s_rules(rule_ids: set[str]) -> set[str]:
+    expanded = set(rule_ids)
+    joined = " ".join(r.lower() for r in rule_ids)
+    if "allow-privilege-escalation" in joined:
+        expanded.add("CKV_K8S_20")
+    if "run-as-non-root" in joined:
+        expanded.add("CKV_K8S_23")
+    if "read-only-root-filesystem" in joined:
+        expanded.add("CKV_K8S_22")
+    if "privileged" in joined:
+        expanded.add("CKV_K8S_16")
+    if "capabilities" in joined:
+        expanded.add("CKV_K8S_25")
+    return expanded
+
+
 def _harden_kubernetes_yaml(content: str, rule_ids: set[str]) -> tuple[str, list[str]]:
     # Never mutate Helm templates containing Go template delimiters
     if "{{" in content and "}}" in content:
         return content, []
 
-    try:
-        docs = list(yaml.safe_load_all(content))
-    except yaml.YAMLError:
-        return content, []
+    rule_ids = _normalize_semgrep_k8s_rules(rule_ids)
+    ryaml = None
+    if _RuamelYAML is not None:
+        try:
+            ryaml = _RuamelYAML(typ="rt")
+            ryaml.preserve_quotes = True
+            docs = list(ryaml.load_all(content))
+        except Exception:
+            ryaml = None
+            docs = []
+    if ryaml is None:
+        try:
+            docs = list(yaml.safe_load_all(content))
+        except yaml.YAMLError:
+            return content, []
 
     changed = False
     applied: list[str] = []
@@ -547,7 +588,12 @@ def _harden_kubernetes_yaml(content: str, rule_ids: set[str]) -> tuple[str, list
     if not changed:
         return content, []
 
-    rendered = yaml.safe_dump_all(docs, sort_keys=False)
+    if ryaml is not None:
+        buf = io.StringIO()
+        ryaml.dump_all(docs, buf)
+        return buf.getvalue(), applied
+
+    rendered = yaml.dump_all(docs, Dumper=_NoAliasSafeDumper, sort_keys=False)
     return rendered, applied
 
 
@@ -681,8 +727,8 @@ def _harden_k8s_container(
             else {"exec": {"command": ["true"]}, "initialDelaySeconds": 10, "periodSeconds": 15}
         )
         if rule_ids & {"CKV_K8S_8"} and "livenessProbe" not in container:
-            container["livenessProbe"] = dict(probe)
+            container["livenessProbe"] = copy.deepcopy(probe)
             note("Added container livenessProbe")
         if rule_ids & {"CKV_K8S_9"} and "readinessProbe" not in container:
-            container["readinessProbe"] = dict(probe)
+            container["readinessProbe"] = copy.deepcopy(probe)
             note("Added container readinessProbe")

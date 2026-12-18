@@ -5,8 +5,39 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
+from pathlib import Path
 
 from openremedy.core.models import Domain, Finding, FixStrategy, FixUnit, Severity
+
+# Breaking major-version triggers that require co-upgrading sibling packages in the same manifest
+# Format: (trigger_pkg, min_target_major, partner_pkgs)
+_CO_UPGRADE_TRIGGERS: tuple[tuple[str, int, tuple[str, ...]], ...] = (
+    ("urllib3", 2, ("requests", "botocore", "boto3")),
+    ("pydantic", 2, ("fastapi",)),
+    ("react", 18, ("react-dom",)),
+    ("jackson-databind", 3, ("jackson-core", "jackson-annotations")),
+)
+
+
+def _norm_path(path: str | None) -> str:
+    return (path or "").replace("\\", "/").lstrip("./")
+
+
+def _is_dockerfile_path(path: str) -> bool:
+    name = Path(path).name.lower() if path else ""
+    return name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile")
+
+
+def _is_k8s_or_tf_finding(f: Finding, norm_file: str) -> bool:
+    if f.domain == Domain.IAC:
+        return True
+    low_file = norm_file.lower()
+    low_rule = (f.rule_id or "").lower()
+    if low_file.endswith(".tf"):
+        return True
+    return low_file.endswith((".yaml", ".yml")) and (
+        "kubernetes" in low_rule or "k8s" in low_rule or low_rule.startswith(("ckv_k8s_", "ksv"))
+    )
 
 
 def compute_priority(findings: list[Finding]) -> float:
@@ -43,7 +74,10 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
         # Container OS packages or base images prefer Copacetic when image digest + fixed versions exist
         if any(f.image_ref for f in findings) and any(f.fixed_version for f in findings):
             return FixStrategy.COPACETIC
-        if any(f.manifest_path and "dockerfile" in f.manifest_path.lower() for f in findings):
+        if any(
+            _is_dockerfile_path(_norm_path(f.manifest_path or (f.location.file_path if f.location else "")))
+            for f in findings
+        ):
             return FixStrategy.DOCKERFILE_FIX
         return FixStrategy.LLM_AGENT
 
@@ -53,7 +87,10 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
         return FixStrategy.LLM_AGENT
 
     if domain == Domain.IAC:
-        if any(f.manifest_path and "dockerfile" in f.manifest_path.lower() for f in findings):
+        if any(
+            _is_dockerfile_path(_norm_path(f.manifest_path or (f.location.file_path if f.location else "")))
+            for f in findings
+        ):
             return FixStrategy.DOCKERFILE_FIX
         return FixStrategy.IAC_FIX
 
@@ -101,24 +138,33 @@ def group_findings(
     if skip_unreachable:
         deduped = {fid: f for fid, f in deduped.items() if f.reachable is not False}
 
-    # 2. Group into FixUnits
+    # 2. Group into FixUnits with cross-scanner file deduplication (prevents competing PRs on same file)
     buckets: dict[tuple[str, Domain, str], list[Finding]] = defaultdict(list)
     for f in deduped.values():
+        file_path = _norm_path(f.manifest_path or (f.location.file_path if f.location else ""))
         if f.domain == Domain.PACKAGE:
             # Group all CVEs for the same package + manifest into 1 upgrade PR
-            group_key = f"pkg:{f.manifest_path or ''}:{f.package_name or f.id}"
+            group_key = f"pkg:{file_path}:{f.package_name or f.id}"
+            bucket_domain = Domain.PACKAGE
+        elif _is_dockerfile_path(file_path) and not (f.image_ref and f.fixed_version):
+            # Unify Trivy Container + Checkov IaC + Semgrep Dockerfile rules into 1 PR per Dockerfile
+            group_key = f"dockerfile:{file_path}"
+            bucket_domain = Domain.CONTAINER
         elif f.domain == Domain.CONTAINER:
-            # Group all container CVEs for the same image/Dockerfile into 1 PR
-            group_key = f"img:{f.image_ref or f.manifest_path or 'Dockerfile'}"
-        elif f.domain == Domain.IAC:
-            # Group all IaC misconfigs in the same Terraform/K8s file into 1 PR
-            file_path = f.manifest_path or (f.location.file_path if f.location else "")
+            group_key = f"img:{f.image_ref or file_path or 'Dockerfile'}"
+            bucket_domain = Domain.CONTAINER
+        elif _is_k8s_or_tf_finding(f, file_path):
+            # Unify Checkov + Trivy Config + Semgrep Kubernetes/Terraform rules into 1 PR per IaC file
             group_key = f"iac:{file_path}"
+            bucket_domain = Domain.IAC
         else:
             # SAST code alerts: group by rule + file path
-            file_path = f.location.file_path if f.location else ""
             group_key = f"code:{f.rule_id or f.title}:{file_path}"
-        buckets[(f.repo_url, f.domain, group_key)].append(f)
+            bucket_domain = Domain.CODE
+        buckets[(f.repo_url, bucket_domain, group_key)].append(f)
+
+    # 2b. Merge conflicting sibling package buckets in the same manifest into 1 atomic co-upgrade PR
+    buckets = _merge_co_upgrade_buckets(buckets)
 
     # 3. Build prioritized FixUnits
     units: list[FixUnit] = []
@@ -126,7 +172,7 @@ def group_findings(
         unit_id = "FIX-" + hashlib.sha256(f"{repo_url}|{group_key}".encode()).hexdigest()[:10].upper()
         target_files = sorted(
             {
-                path
+                _norm_path(path)
                 for item in group_items
                 for path in [
                     item.manifest_path,
@@ -155,6 +201,57 @@ def group_findings(
     return units
 
 
+def _max_target_major(items: list[Finding]) -> int:
+    versions = [f.fixed_version for f in items if f.fixed_version]
+    if not versions:
+        return 0
+    best = max(versions, key=_version_tuple)
+    return _version_tuple(best)[0]
+
+
+def _merge_co_upgrade_buckets(
+    buckets: dict[tuple[str, Domain, str], list[Finding]],
+) -> dict[tuple[str, Domain, str], list[Finding]]:
+    """Combine conflicting sibling packages into one coordinated FixUnit when a breaking major jump occurs."""
+    pkg_by_manifest: dict[tuple[str, str], dict[str, tuple[str, Domain, str]]] = defaultdict(dict)
+    for key in buckets:
+        repo_url, dom, gkey = key
+        if dom != Domain.PACKAGE or not gkey.startswith("pkg:"):
+            continue
+        parts = gkey.split(":", 2)
+        if len(parts) != 3:
+            continue
+        manifest, pkg_name = parts[1], parts[2].lower()
+        pkg_by_manifest[(repo_url, manifest)][pkg_name] = key
+
+    consumed: set[tuple[str, Domain, str]] = set()
+    merged: dict[tuple[str, Domain, str], list[Finding]] = {}
+
+    for (repo_url, manifest), pkg_map in pkg_by_manifest.items():
+        for trigger_pkg, min_major, partners in _CO_UPGRADE_TRIGGERS:
+            trig_key = pkg_map.get(trigger_pkg)
+            if trig_key is None or trig_key in consumed:
+                continue
+            if _max_target_major(buckets[trig_key]) < min_major:
+                continue
+            present_partners = [p for p in partners if p in pkg_map and pkg_map[p] not in consumed]
+            if not present_partners:
+                continue
+            group_pkgs = sorted([trigger_pkg, *present_partners])
+            combined_items: list[Finding] = []
+            for p in group_pkgs:
+                orig_key = pkg_map[p]
+                consumed.add(orig_key)
+                combined_items.extend(buckets[orig_key])
+            new_key = (repo_url, Domain.PACKAGE, f"pkg:{manifest}:{'+'.join(group_pkgs)}")
+            merged[new_key] = combined_items
+
+    for key, items in buckets.items():
+        if key not in consumed:
+            merged[key] = items
+    return merged
+
+
 def _version_tuple(ver: str) -> tuple[int, ...]:
     nums = [int(p) for p in re.findall(r"\d+", ver)]
     return tuple(nums) if nums else (0,)
@@ -163,13 +260,28 @@ def _version_tuple(ver: str) -> tuple[int, ...]:
 def _build_summary(domain: Domain, findings: list[Finding]) -> str:
     cves = sorted({f.cve_id for f in findings if f.cve_id})
     if domain == Domain.PACKAGE:
-        pkg = findings[0].package_name or "dependency"
-        fixed_versions = [f.fixed_version for f in findings if f.fixed_version]
-        target_ver = max(fixed_versions, key=_version_tuple) if fixed_versions else "latest safe"
+        by_pkg: dict[str, list[str]] = defaultdict(list)
+        for f in findings:
+            pkg_name = f.package_name or "dependency"
+            if f.fixed_version:
+                by_pkg[pkg_name].append(f.fixed_version)
+            else:
+                by_pkg.setdefault(pkg_name, [])
         cve_str = f" ({', '.join(cves[:3])}{'...' if len(cves) > 3 else ''})" if cves else ""
+        if len(by_pkg) > 1:
+            parts = [
+                f"{pkg} to {max(vers, key=_version_tuple) if vers else 'latest safe'}"
+                for pkg, vers in sorted(by_pkg.items())
+            ]
+            return f"Co-upgrade {' + '.join(parts)}{cve_str}"
+        pkg = next(iter(by_pkg), "dependency")
+        vers = by_pkg[pkg]
+        target_ver = max(vers, key=_version_tuple) if vers else "latest safe"
         return f"Upgrade {pkg} to {target_ver}{cve_str}"
     if domain == Domain.CONTAINER:
-        target = findings[0].image_ref or findings[0].manifest_path or "container image"
+        target = findings[0].image_ref or findings[0].manifest_path or (
+            findings[0].location.file_path if findings[0].location else "container image"
+        )
         return f"Remediate {len(findings)} container vulnerability(ies) in {target}"
     if domain == Domain.IAC:
         target = findings[0].manifest_path or (

@@ -24,16 +24,37 @@ class EnqueueJobRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class RecordPRRequest(BaseModel):
+    pr_url: str
+    repo_url: str
+    fix_unit_id: str
+    severity: str = "medium"
+    domain: str = "unknown"
+    risk_level: str = "low"
+    draft: bool = False
+    impact: dict[str, Any] = Field(default_factory=dict)
+    patch_diff: str = ""
+
+
 def create_app(
     db_path: Path | None = None,
     database_url: str | None = None,
     github_webhook_secret: str | None = None,
     gitlab_webhook_token: str | None = None,
+    api_token: str | None = None,
     max_open_prs_per_repo: int = 3,
 ) -> FastAPI:
     store = create_job_store(db_path=db_path, database_url=database_url)
     gh_secret = github_webhook_secret if github_webhook_secret is not None else os.getenv("OPENREMEDY_GITHUB_WEBHOOK_SECRET")
     gl_token = gitlab_webhook_token if gitlab_webhook_token is not None else os.getenv("OPENREMEDY_GITLAB_WEBHOOK_TOKEN")
+    expected_api_token = api_token if api_token is not None else os.getenv("OPENREMEDY_API_TOKEN")
+
+    def _require_api_auth(authorization: str) -> None:
+        if not expected_api_token:
+            return
+        supplied = authorization.removeprefix("Bearer ").strip()
+        if not hmac.compare_digest(expected_api_token, supplied):
+            raise HTTPException(status_code=401, detail="Invalid or missing Bearer API token")
 
     app = FastAPI(title="OpenRemedy Control Plane", version=__version__)
     app.state.store = store
@@ -60,6 +81,25 @@ def create_app(
     def list_prs(limit: int = 50) -> list[dict[str, Any]]:
         return store.list_prs(limit=limit)
 
+    @app.post("/api/v1/prs", status_code=201)
+    def record_pr(
+        req: RecordPRRequest,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        store.record_open_pr(
+            pr_url=req.pr_url,
+            repo_url=req.repo_url,
+            fix_unit_id=req.fix_unit_id,
+            severity=req.severity,
+            domain=req.domain,
+            risk_level=req.risk_level,
+            draft=req.draft,
+            impact=req.impact,
+            patch_diff=req.patch_diff,
+        )
+        return {"recorded": True, "pr_url": req.pr_url, "fix_unit_id": req.fix_unit_id}
+
     @app.get("/metrics")
     def metrics() -> Response:
         return Response(
@@ -68,7 +108,11 @@ def create_app(
         )
 
     @app.post("/api/v1/jobs", status_code=202)
-    def enqueue_job(req: EnqueueJobRequest) -> dict[str, Any]:
+    def enqueue_job(
+        req: EnqueueJobRequest,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
         open_prs = store.count_open_prs(req.repo_url)
         if open_prs >= max_open_prs_per_repo:
             raise HTTPException(

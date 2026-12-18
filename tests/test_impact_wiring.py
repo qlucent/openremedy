@@ -53,7 +53,7 @@ def test_default_auto_draft_policy_drafts_critical_high_medium_and_allows_low() 
 
 
 def test_orchestrator_embeds_impact_report_and_drafts_critical_peer_conflict_pr(tmp_path: Path) -> None:
-    (tmp_path / "requirements.txt").write_text("urllib3==1.26.5\nrequests==2.28.0\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("urllib3==1.26.5\nrequests==2.28.0\njinja2==3.1.2\n", encoding="utf-8")
     (tmp_path / "openremedy.yaml").write_text("min_severity: high\nauto_draft_min_risk: medium\n", encoding="utf-8")
     (tmp_path / "app.py").write_text("import urllib3\n", encoding="utf-8")
 
@@ -82,11 +82,11 @@ def test_orchestrator_embeds_impact_report_and_drafts_critical_peer_conflict_pr(
             scanner="trivy",
             domain=Domain.PACKAGE,
             severity=Severity.HIGH,
-            cve_id="CVE-2023-32681",
-            title="requests patch vuln",
-            package_name="requests",
-            installed_version="2.28.0",
-            fixed_version="2.28.2",
+            cve_id="CVE-2024-22195",
+            title="jinja2 patch vuln",
+            package_name="jinja2",
+            installed_version="3.1.2",
+            fixed_version="3.1.3",
             manifest_path="requirements.txt",
         ),
     ]
@@ -95,15 +95,15 @@ def test_orchestrator_embeds_impact_report_and_drafts_critical_peer_conflict_pr(
     assert len(outcomes) == 2
     by_pkg = {o.fix_unit.findings[0].package_name: o for o in outcomes}
 
-    # urllib3 1.26.5 -> 2.8.0 has peer conflict with requests==2.28.0 -> CRITICAL -> Draft PR
+    # urllib3 1.26.5 -> 2.8.0 has peer conflict with untouched requests==2.28.0 -> CRITICAL -> Draft PR
     assert by_pkg["urllib3"].impact is not None
     assert by_pkg["urllib3"].impact.risk_level == ImpactRisk.CRITICAL
     assert by_pkg["urllib3"].draft is True
 
-    # requests 2.28.0 -> 2.28.2 is a patch bump with no call-sites -> LOW -> Ready PR
-    assert by_pkg["requests"].impact is not None
-    assert by_pkg["requests"].impact.risk_level == ImpactRisk.LOW
-    assert by_pkg["requests"].draft is False
+    # jinja2 3.1.2 -> 3.1.3 is a patch bump with no call-sites -> LOW -> Ready PR
+    assert by_pkg["jinja2"].impact is not None
+    assert by_pkg["jinja2"].impact.risk_level == ImpactRisk.LOW
+    assert by_pkg["jinja2"].draft is False
 
     urllib_call = next(c for c in scm.calls if c["fix_unit"].findings[0].package_name == "urllib3")
     assert urllib_call["draft"] is True

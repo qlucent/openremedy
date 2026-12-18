@@ -52,6 +52,7 @@ class JobStore:
                     risk_level TEXT NOT NULL DEFAULT 'low',
                     draft INTEGER NOT NULL DEFAULT 0,
                     impact_json TEXT NOT NULL DEFAULT '{}',
+                    patch_diff TEXT NOT NULL DEFAULT '',
                     outcome TEXT NOT NULL DEFAULT 'open',
                     opened_at TEXT NOT NULL,
                     closed_at TEXT
@@ -66,6 +67,7 @@ class JobStore:
                 ("risk_level", "TEXT NOT NULL DEFAULT 'low'"),
                 ("draft", "INTEGER NOT NULL DEFAULT 0"),
                 ("impact_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("patch_diff", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE tracked_prs ADD COLUMN {col_name} {col_def}")
@@ -175,14 +177,16 @@ class JobStore:
         risk_level: str = "low",
         draft: bool = False,
         impact: dict[str, Any] | None = None,
+        patch_diff: str = "",
     ) -> None:
         ts = opened_at or datetime.now(UTC).isoformat()
+        clipped_diff = (patch_diff or "")[:16000]
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO tracked_prs
-                    (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, outcome, opened_at, closed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)
+                    (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, patch_diff, outcome, opened_at, closed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)
                 """,
                 (
                     pr_url,
@@ -193,6 +197,7 @@ class JobStore:
                     risk_level,
                     1 if draft else 0,
                     json.dumps(impact or {}),
+                    clipped_diff,
                     ts,
                 ),
             )
@@ -254,6 +259,7 @@ def _row_to_pr(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     raw["domain"] = str(raw.get("domain") or "unknown")
     raw["risk_level"] = str(raw.get("risk_level") or "low")
     raw["impact"] = impact if isinstance(impact, dict) else {}
+    raw["patch_diff"] = str(raw.get("patch_diff") or "")
     return raw
 
 
@@ -328,6 +334,7 @@ class PostgresJobStore:
                         risk_level TEXT NOT NULL DEFAULT 'low',
                         draft BOOLEAN NOT NULL DEFAULT FALSE,
                         impact_json TEXT NOT NULL DEFAULT '{}',
+                        patch_diff TEXT NOT NULL DEFAULT '',
                         outcome TEXT NOT NULL DEFAULT 'open',
                         opened_at TEXT NOT NULL,
                         closed_at TEXT
@@ -440,15 +447,17 @@ class PostgresJobStore:
         risk_level: str = "low",
         draft: bool = False,
         impact: dict[str, Any] | None = None,
+        patch_diff: str = "",
     ) -> None:
         ts = opened_at or datetime.now(UTC).isoformat()
+        clipped_diff = (patch_diff or "")[:16000]
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO tracked_prs
-                        (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, outcome, opened_at, closed_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'open', %s, NULL)
+                        (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, impact_json, patch_diff, outcome, opened_at, closed_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'open', %s, NULL)
                     ON CONFLICT (pr_url) DO UPDATE SET
                         repo_url = EXCLUDED.repo_url,
                         fix_unit_id = EXCLUDED.fix_unit_id,
@@ -457,11 +466,23 @@ class PostgresJobStore:
                         risk_level = EXCLUDED.risk_level,
                         draft = EXCLUDED.draft,
                         impact_json = EXCLUDED.impact_json,
+                        patch_diff = EXCLUDED.patch_diff,
                         outcome = 'open',
                         opened_at = EXCLUDED.opened_at,
                         closed_at = NULL
                     """,
-                    (pr_url, repo_url, fix_unit_id, severity, domain, risk_level, draft, json.dumps(impact or {}), ts),
+                    (
+                        pr_url,
+                        repo_url,
+                        fix_unit_id,
+                        severity,
+                        domain,
+                        risk_level,
+                        draft,
+                        json.dumps(impact or {}),
+                        clipped_diff,
+                        ts,
+                    ),
                 )
             conn.commit()
 

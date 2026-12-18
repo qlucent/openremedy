@@ -5,6 +5,9 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,10 @@ class DeterministicBumpFixer:
     """Zero-LLM deterministic package version bumper for common manifest formats."""
 
     name = "deterministic_bump"
+
+    def __init__(self, sync_lockfiles: bool = False, lockfile_timeout: int = 90) -> None:
+        self.sync_lockfiles = sync_lockfiles
+        self.lockfile_timeout = lockfile_timeout
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
         return fix_unit.domain == Domain.PACKAGE and any(
@@ -185,6 +192,15 @@ class DeterministicBumpFixer:
                             file_updated[sib] = _bump_csproj(sib_content, pkg, new_ver)
                             break
 
+        lockfile_notes: list[str] = []
+        if self.sync_lockfiles:
+            lockfile_notes = _sync_native_lockfiles(
+                workspace_dir=workspace_dir,
+                file_originals=file_originals,
+                file_updated=file_updated,
+                timeout=self.lockfile_timeout,
+            )
+
         for rel_posix, original in file_originals.items():
             updated = file_updated[rel_posix]
             if updated != original:
@@ -200,15 +216,195 @@ class DeterministicBumpFixer:
         if not edits:
             return None
 
+        rationale = "Applied deterministic manifest version upgrade to minimum fixed version."
+        if lockfile_notes:
+            rationale += " " + " ".join(lockfile_notes)
+
         return PatchProposal(
             fix_unit_id=fix_unit.id,
             fixer_name=self.name,
             summary=fix_unit.summary or "Deterministic dependency security upgrade",
             diff="\n".join(diffs),
             edits=edits,
-            rationale="Applied deterministic manifest version upgrade to minimum fixed version.",
+            rationale=rationale,
             confidence=0.95,
         )
+
+
+def _sync_native_lockfiles(
+    *,
+    workspace_dir: Path,
+    file_originals: dict[str, str],
+    file_updated: dict[str, str],
+    timeout: int = 90,
+) -> list[str]:
+    """Regenerate native lockfiles in an isolated temp dir when the ecosystem toolchain is installed."""
+    notes: list[str] = []
+    changed_manifests = [p for p, orig in file_originals.items() if file_updated.get(p) != orig]
+    if not changed_manifests:
+        return notes
+
+    processed_dirs: set[tuple[str, str]] = set()
+    for rel_path in changed_manifests:
+        name = Path(rel_path).name.lower()
+        parent_rel = Path(rel_path).parent.as_posix()
+        parent_dir = workspace_dir if parent_rel in {"", "."} else workspace_dir / parent_rel
+
+        # 1. Node.js (npm -> package-lock.json with valid resolved URLs & SHA-512 integrity hashes)
+        if name == "package.json" and ("npm", parent_rel) not in processed_dirs:
+            processed_dirs.add(("npm", parent_rel))
+            lock_rel = (Path(rel_path).parent / "package-lock.json").as_posix().lstrip("./")
+            lock_path = workspace_dir / lock_rel
+            npm_bin = shutil.which("npm")
+            if npm_bin and lock_path.exists():
+                regenerated = _run_npm_lockfile_sync(
+                    npm_bin=npm_bin,
+                    parent_dir=parent_dir,
+                    pkg_json_text=file_updated[rel_path],
+                    orig_lock_text=file_originals.get(lock_rel) or lock_path.read_text(encoding="utf-8", errors="ignore"),
+                    timeout=timeout,
+                )
+                if regenerated is not None:
+                    file_originals.setdefault(lock_rel, lock_path.read_text(encoding="utf-8", errors="ignore"))
+                    file_updated[lock_rel] = regenerated
+                    notes.append(f"Regenerated `{lock_rel}` via native npm (`--package-lock-only`).")
+
+        # 2. Go (go mod tidy -> go.sum checksums)
+        elif name == "go.mod" and ("go", parent_rel) not in processed_dirs:
+            processed_dirs.add(("go", parent_rel))
+            go_bin = shutil.which("go")
+            sum_rel = (Path(rel_path).parent / "go.sum").as_posix().lstrip("./")
+            sum_path = workspace_dir / sum_rel
+            if go_bin and sum_path.exists():
+                res = _run_isolated_lockfile_cmd(
+                    cmd=[go_bin, "mod", "tidy"],
+                    src_files={
+                        "go.mod": file_updated[rel_path],
+                        "go.sum": sum_path.read_text(encoding="utf-8", errors="ignore"),
+                    },
+                    output_file="go.sum",
+                    timeout=timeout,
+                )
+                if res is not None:
+                    file_originals.setdefault(sum_rel, sum_path.read_text(encoding="utf-8", errors="ignore"))
+                    file_updated[sum_rel] = res
+                    notes.append(f"Regenerated `{sum_rel}` via `go mod tidy`.")
+
+        # 3. Python (uv.lock or poetry.lock)
+        elif name == "pyproject.toml" and ("py", parent_rel) not in processed_dirs:
+            processed_dirs.add(("py", parent_rel))
+            for tool_name, lock_name, args in (
+                ("uv", "uv.lock", ["lock"]),
+                ("poetry", "poetry.lock", ["lock", "--no-update"]),
+            ):
+                tool_bin = shutil.which(tool_name)
+                lock_rel = (Path(rel_path).parent / lock_name).as_posix().lstrip("./")
+                lock_path = workspace_dir / lock_rel
+                if tool_bin and lock_path.exists():
+                    res = _run_isolated_lockfile_cmd(
+                        cmd=[tool_bin, *args],
+                        src_files={
+                            "pyproject.toml": file_updated[rel_path],
+                            lock_name: lock_path.read_text(encoding="utf-8", errors="ignore"),
+                        },
+                        output_file=lock_name,
+                        timeout=timeout,
+                    )
+                    if res is not None:
+                        file_originals.setdefault(lock_rel, lock_path.read_text(encoding="utf-8", errors="ignore"))
+                        file_updated[lock_rel] = res
+                        notes.append(f"Regenerated `{lock_rel}` via native `{tool_name}`.")
+                        break
+
+        # 4. Ruby (bundle lock -> Gemfile.lock)
+        elif name == "gemfile" and ("ruby", parent_rel) not in processed_dirs:
+            processed_dirs.add(("ruby", parent_rel))
+            bundle_bin = shutil.which("bundle")
+            lock_rel = (Path(rel_path).parent / "Gemfile.lock").as_posix().lstrip("./")
+            lock_path = workspace_dir / lock_rel
+            if bundle_bin and lock_path.exists():
+                res = _run_isolated_lockfile_cmd(
+                    cmd=[bundle_bin, "lock"],
+                    src_files={
+                        "Gemfile": file_updated[rel_path],
+                        "Gemfile.lock": lock_path.read_text(encoding="utf-8", errors="ignore"),
+                    },
+                    output_file="Gemfile.lock",
+                    timeout=timeout,
+                )
+                if res is not None:
+                    file_originals.setdefault(lock_rel, lock_path.read_text(encoding="utf-8", errors="ignore"))
+                    file_updated[lock_rel] = res
+                    notes.append(f"Regenerated `{lock_rel}` via `bundle lock`.")
+
+    return notes
+
+
+def _run_npm_lockfile_sync(
+    *,
+    npm_bin: str,
+    parent_dir: Path,
+    pkg_json_text: str,
+    orig_lock_text: str,
+    timeout: int,
+) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="openremedy-npm-lock-") as td:
+        tmp = Path(td)
+        (tmp / "package.json").write_text(pkg_json_text, encoding="utf-8")
+        (tmp / "package-lock.json").write_text(orig_lock_text, encoding="utf-8")
+        npmrc = parent_dir / ".npmrc"
+        if npmrc.exists():
+            shutil.copy2(npmrc, tmp / ".npmrc")
+
+        base_cmd = [npm_bin, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
+        for extra in ([], ["--legacy-peer-deps"]):
+            try:
+                proc = subprocess.run(
+                    [*base_cmd, *extra],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if proc.returncode == 0 and (tmp / "package-lock.json").exists():
+                text = (tmp / "package-lock.json").read_text(encoding="utf-8", errors="ignore")
+                try:
+                    json.loads(text)
+                    return text
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
+def _run_isolated_lockfile_cmd(
+    *,
+    cmd: list[str],
+    src_files: dict[str, str],
+    output_file: str,
+    timeout: int,
+) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="openremedy-lock-") as td:
+        tmp = Path(td)
+        for fname, ftext in src_files.items():
+            (tmp / fname).write_text(ftext, encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        out = tmp / output_file
+        if proc.returncode == 0 and out.exists():
+            return out.read_text(encoding="utf-8", errors="ignore")
+    return None
 
 
 def _version_key(ver: str) -> tuple[int, ...]:
