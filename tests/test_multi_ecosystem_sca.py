@@ -67,11 +67,13 @@ def test_gradle_rust_ruby_php_and_dotnet_ecosystem_detection_and_bumping(tmp_pat
     rb_dir = tmp_path / "ruby-app"
     rb_dir.mkdir()
     (rb_dir / "Gemfile").write_text("source 'https://rubygems.org'\ngem 'rack', '~> 2.2.3'\n", encoding="utf-8")
-    (rb_dir / "Gemfile.lock").write_text("GEM\n", encoding="utf-8")
+    (rb_dir / "Gemfile.lock").write_text("GEM\n  specs:\n    rack (2.2.3)\n", encoding="utf-8")
     assert detect_ecosystem(rb_dir)["name"] == "ruby"
     rb_prop = fixer.propose_fix(_pkg_unit("RBY", "rack", "2.2.3", "2.2.9", "bundler", "Gemfile.lock"), rb_dir)
     assert rb_prop is not None
-    assert "gem 'rack', '~> 2.2.9'" in rb_prop.edits[0].new_content
+    rb_edits = {e.file_path: e.new_content for e in rb_prop.edits}
+    assert "gem 'rack', '~> 2.2.9'" in rb_edits["Gemfile"]
+    assert "    rack (2.2.9)" in rb_edits["Gemfile.lock"]
 
     # 4. PHP (composer.json via composer.lock target)
     p_dir = tmp_path / "php-app"

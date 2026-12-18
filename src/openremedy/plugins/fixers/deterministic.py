@@ -166,6 +166,7 @@ class DeterministicBumpFixer:
                     sib_content = _get_content(sib)
                     if sib_content is not None:
                         file_updated[sib] = _bump_gemfile(sib_content, pkg, new_ver)
+                    file_updated[rel_posix] = _bump_gemfile_lock(current, pkg, new_ver)
                 elif lower_name == "composer.json":
                     file_updated[rel_posix] = _bump_composer_json(current, pkg, new_ver)
                 elif lower_name == "composer.lock":
@@ -549,6 +550,19 @@ def _bump_gemfile(content: str, package: str, fixed_version: str) -> str:
     if u_count > 0:
         return updated
     return content
+
+
+def _bump_gemfile_lock(content: str, package: str, fixed_version: str) -> str:
+    """Update resolved gem spec line `    <pkg> (<old_ver>)` inside Gemfile.lock."""
+    pattern = re.compile(rf"^(\s{{4}}{re.escape(package)}\s+\()([^)\s]+)(\))", flags=re.MULTILINE)
+
+    def _repl(m: re.Match[str]) -> str:
+        old_v = m.group(2)
+        if _version_key(fixed_version) > _version_key(old_v):
+            return f"{m.group(1)}{fixed_version}{m.group(3)}"
+        return m.group(0)
+
+    return pattern.sub(_repl, content)
 
 
 def _bump_composer_json(content: str, package: str, fixed_version: str) -> str:

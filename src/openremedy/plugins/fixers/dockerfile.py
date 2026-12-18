@@ -8,11 +8,11 @@ from pathlib import Path
 from openremedy.core.models import Domain, FileEdit, FixUnit, PatchProposal
 from openremedy.plugins.fixers.deterministic import make_unified_diff
 
-_NONROOT_RULE_IDS = {"DS002", "AVD-DS-0002", "DL3002", "CKV_DOCKER_3", "CKV_DOCKER_8"}
-_ADD_COPY_RULE_IDS = {"DS005", "AVD-DS-0005", "DL3020", "CKV_DOCKER_4"}
-_HEALTHCHECK_RULE_IDS = {"DS026", "AVD-DS-0026", "CKV_DOCKER_2"}
-_APT_RECOMMENDS_RULE_IDS = {"DS029", "AVD-DS-0029", "DL3015"}
-_SUDO_RULE_IDS = {"DS010", "AVD-DS-0010", "DL3004"}
+_NONROOT_RULE_IDS = {"DS002", "DS-0002", "AVD-DS-0002", "DL3002", "CKV_DOCKER_3", "CKV_DOCKER_8"}
+_ADD_COPY_RULE_IDS = {"DS005", "DS-0005", "AVD-DS-0005", "DL3020", "CKV_DOCKER_4"}
+_HEALTHCHECK_RULE_IDS = {"DS026", "DS-0026", "AVD-DS-0026", "CKV_DOCKER_2"}
+_APT_RECOMMENDS_RULE_IDS = {"DS029", "DS-0029", "AVD-DS-0029", "DL3015"}
+_SUDO_RULE_IDS = {"DS010", "DS-0010", "AVD-DS-0010", "DL3004"}
 
 
 class DockerfileFixer:

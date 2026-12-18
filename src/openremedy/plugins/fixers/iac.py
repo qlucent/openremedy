@@ -310,7 +310,7 @@ class IaCHardeningFixer:
         workspace_dir: Path,
         feedback: str | None = None,
     ) -> PatchProposal | None:
-        rule_ids = {(f.rule_id or "").upper() for f in fix_unit.findings}
+        rule_ids = _expand_rule_aliases({(f.rule_id or "").upper() for f in fix_unit.findings})
         edits: list[FileEdit] = []
         diffs: list[str] = []
         applied: list[str] = []
@@ -361,6 +361,16 @@ class IaCHardeningFixer:
             rationale="; ".join(applied) + ".",
             confidence=0.94,
         )
+
+
+def _expand_rule_aliases(rule_ids: set[str]) -> set[str]:
+    """Normalize Trivy v0.70+ hyphenated AVD/KSV IDs (e.g. KSV-0001 / AVD-KSV-0001 -> KSV001)."""
+    expanded = set(rule_ids)
+    for rid in rule_ids:
+        m = re.match(r"^(?:AVD-)?KSV-0*(\d+)$", rid)
+        if m:
+            expanded.add(f"KSV{int(m.group(1)):03d}")
+    return expanded
 
 
 def _harden_terraform_hcl(content: str, rule_ids: set[str]) -> tuple[str, list[str]]:
