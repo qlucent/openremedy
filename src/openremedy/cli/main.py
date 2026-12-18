@@ -30,7 +30,9 @@ from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
 from openremedy.plugins.sandboxes.docker import DockerSandbox
 from openremedy.plugins.sandboxes.local import LocalSandbox
 from openremedy.plugins.scanners.checkov import CheckovScanner
+from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
+from openremedy.plugins.scanners.osv import OsvScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.semgrep import SemgrepScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
@@ -73,6 +75,8 @@ def _ingest_reports(
     semgrep: list[Path] | None = None,
     grype: list[Path] | None = None,
     checkov: list[Path] | None = None,
+    osv: list[Path] | None = None,
+    gitleaks: list[Path] | None = None,
     repo_url: str = "",
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -81,6 +85,8 @@ def _ingest_reports(
     semgrep_scanner = SemgrepScanner()
     grype_scanner = GrypeScanner()
     checkov_scanner = CheckovScanner()
+    osv_scanner = OsvScanner()
+    gitleaks_scanner = GitleaksScanner()
 
     for path in sarif:
         findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
@@ -92,6 +98,10 @@ def _ingest_reports(
         findings.extend(grype_scanner.ingest(path, repo_url=repo_url))
     for path in checkov or []:
         findings.extend(checkov_scanner.ingest(path, repo_url=repo_url))
+    for path in osv or []:
+        findings.extend(osv_scanner.ingest(path, repo_url=repo_url))
+    for path in gitleaks or []:
+        findings.extend(gitleaks_scanner.ingest(path, repo_url=repo_url))
     return findings
 
 
@@ -162,6 +172,8 @@ def plan(
     semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
+    osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
+    gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
     analyze_reachability: bool = typer.Option(
         False,
@@ -195,7 +207,9 @@ def plan(
     from openremedy.core.runtime_exposure import RuntimeExposureEnricher
     from openremedy.core.sla import apply_waiver_filter, load_waivers_file
 
-    findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
+    findings = _ingest_reports(
+        sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, osv=osv, gitleaks=gitleaks, repo_url=repo_url
+    )
     if analyze_reachability or govulncheck is not None:
         findings = StaticReachabilityAnalyzer().analyze(
             findings,
@@ -278,6 +292,8 @@ def remediate(
     semgrep: list[Path] = typer.Option([], "--semgrep", help="Semgrep JSON report(s)"),
     grype: list[Path] = typer.Option([], "--grype", help="Anchore Grype JSON report(s)"),
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
+    osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
+    gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
     analyze_reachability: bool = typer.Option(
         False,
@@ -362,6 +378,8 @@ def remediate(
         semgrep=semgrep,
         grype=grype,
         checkov=checkov,
+        osv=osv,
+        gitleaks=gitleaks,
         repo_url=effective_repo_url,
     )
     waiver_path = waivers or (repo / policy_cfg.waivers_file if policy_cfg.waivers_file else None)

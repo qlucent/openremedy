@@ -152,12 +152,18 @@ class DeterministicBumpFixer:
                     file_updated[rel_posix] = _bump_go_mod(current, pkg, new_ver)
                 elif lower_name in {"build.gradle", "build.gradle.kts"}:
                     file_updated[rel_posix] = _bump_gradle(current, pkg, new_ver)
+                elif lower_name.endswith(".versions.toml"):
+                    file_updated[rel_posix] = _bump_gradle_version_catalog(current, pkg, new_ver)
                 elif lower_name == "gradle.lockfile":
-                    for cand in ("build.gradle", "build.gradle.kts"):
-                        sib = (Path(rel_posix).parent / cand).as_posix().lstrip("./")
+                    for cand in ("build.gradle", "build.gradle.kts", "gradle/libs.versions.toml"):
+                        sib = (Path(rel_posix).parent / cand).as_posix()
+                        while sib.startswith("./"):
+                            sib = sib[2:]
+                        sib = sib.lstrip("/")
                         sib_content = _get_content(sib)
                         if sib_content is not None:
-                            file_updated[sib] = _bump_gradle(sib_content, pkg, new_ver)
+                            updater = _bump_gradle_version_catalog if sib.endswith(".versions.toml") else _bump_gradle
+                            file_updated[sib] = updater(sib_content, pkg, new_ver)
                             break
                 elif lower_name == "cargo.toml":
                     file_updated[rel_posix] = _bump_cargo_toml(current, pkg, new_ver)
@@ -181,7 +187,7 @@ class DeterministicBumpFixer:
                     sib_content = _get_content(sib)
                     if sib_content is not None:
                         file_updated[sib] = _bump_composer_json(sib_content, pkg, new_ver)
-                elif lower_name.endswith(".csproj"):
+                elif lower_name.endswith(".csproj") or lower_name == "directory.packages.props":
                     file_updated[rel_posix] = _bump_csproj(current, pkg, new_ver)
                 elif lower_name == "packages.lock.json":
                     parent_dir = workspace_dir / Path(rel_posix).parent
@@ -689,23 +695,72 @@ def _bump_go_mod(content: str, package: str, fixed_version: str) -> str:
 
 
 def _bump_gradle(content: str, package: str, fixed_version: str) -> str:
-    """Bump Gradle dependency declarations like implementation 'group:artifact:1.2.3'."""
+    """Bump Gradle dependency declarations (Groovy & Kotlin DSL, map syntax, and $var/ext properties)."""
+    # 1. Resolve Groovy/Kotlin interpolated version variable: "group:artifact:${myVersion}" or "$myVersion"
+    var_pat = re.compile(rf"""["']{re.escape(package)}:\$\{{?([A-Za-z_][A-Za-z0-9_]*)\}}?["']""")
+    var_m = var_pat.search(content)
+    if var_m:
+        var_name = var_m.group(1)
+        assign_pat = re.compile(
+            rf"""^(\s*(?:val\s+|var\s+|def\s+|ext\.)?{re.escape(var_name)}\s*=\s*["'])([^"']+)(["'])""",
+            flags=re.MULTILINE,
+        )
+        updated, v_count = assign_pat.subn(rf"\g<1>{fixed_version}\g<3>", content)
+        if v_count > 0:
+            return updated
+
+    # 2. Direct string coordinate: implementation 'group:artifact:1.2.3'
     pattern = re.compile(
-        rf"""(["']{re.escape(package)}:)([^"':\s]+)(["'])""",
+        rf"""(["']{re.escape(package)}:)([^"':\s$]+)(["'])""",
     )
     updated, count = pattern.subn(rf"\g<1>{fixed_version}\g<3>", content)
     if count > 0:
         return updated
-    # Also support map syntax: group: 'g', name: 'a', version: '1.2.3'
+
+    # 3. Map syntax (Groovy `group: 'g', name: 'a', version: '1.2.3'` or Kotlin `group = "g", ...`)
     parts = package.split(":")
     if len(parts) == 2:
         group_id, artifact_id = parts
         map_pat = re.compile(
-            rf"""(group\s*:\s*["']{re.escape(group_id)}["']\s*,\s*name\s*:\s*["']{re.escape(artifact_id)}["']\s*,\s*version\s*:\s*["'])([^"']+)(["'])"""
+            rf"""(group\s*[:=]\s*["']{re.escape(group_id)}["']\s*,\s*name\s*[:=]\s*["']{re.escape(artifact_id)}["']\s*,\s*version\s*[:=]\s*["'])([^"']+)(["'])"""
         )
         updated, m_count = map_pat.subn(rf"\g<1>{fixed_version}\g<3>", content)
         if m_count > 0:
             return updated
+    return content
+
+
+def _bump_gradle_version_catalog(content: str, package: str, fixed_version: str) -> str:
+    """Bump Gradle Version Catalog (`gradle/libs.versions.toml`) inline versions and `version.ref` entries."""
+    # Case 1: version.ref = "grpc" -> update `grpc = "..."` in [versions]
+    ref_pat = re.compile(
+        rf"""(?:module\s*=\s*["']{re.escape(package)}["'][^}}]*?version\.ref\s*=\s*["']([^"']+)["']"""
+        rf"""|version\.ref\s*=\s*["']([^"']+)["'][^}}]*?module\s*=\s*["']{re.escape(package)}["'])"""
+    )
+    ref_m = ref_pat.search(content)
+    if ref_m:
+        ver_key = ref_m.group(1) or ref_m.group(2)
+        ver_assign = re.compile(
+            rf"""^(\s*{re.escape(ver_key)}\s*=\s*["'])([^"']+)(["'])""",
+            flags=re.MULTILINE,
+        )
+        updated, v_cnt = ver_assign.subn(rf"\g<1>{fixed_version}\g<3>", content)
+        if v_cnt > 0:
+            return updated
+
+    # Case 2: Direct module coordinate `foo = "group:artifact:1.2.3"`
+    direct_pat = re.compile(rf"""(["']{re.escape(package)}:)([^"':\s]+)(["'])""")
+    updated, d_cnt = direct_pat.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if d_cnt > 0:
+        return updated
+
+    # Case 3: Inline table `{ module = "group:artifact", version = "1.2.3" }`
+    inline_pat = re.compile(
+        rf"""(module\s*=\s*["']{re.escape(package)}["'][^}}]*?\bversion\s*=\s*["'])([^"']+)(["'])"""
+    )
+    updated, i_cnt = inline_pat.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if i_cnt > 0:
+        return updated
     return content
 
 
@@ -781,16 +836,16 @@ def _bump_composer_json(content: str, package: str, fixed_version: str) -> str:
 
 
 def _bump_csproj(content: str, package: str, fixed_version: str) -> str:
-    """Bump .NET PackageReference Version inside a .csproj file."""
+    """Bump .NET PackageReference (`.csproj`) or PackageVersion (`Directory.Packages.props`)."""
     pat1 = re.compile(
-        rf"""(<PackageReference\b[^>]*\bInclude=["']{re.escape(package)}["'][^>]*\bVersion=["'])([^"']+)(["'])""",
+        rf"""(<Package(?:Reference|Version)\b[^>]*\bInclude=["']{re.escape(package)}["'][^>]*\bVersion=["'])([^"']+)(["'])""",
         flags=re.IGNORECASE,
     )
     updated, count = pat1.subn(rf"\g<1>{fixed_version}\g<3>", content)
     if count > 0:
         return updated
     pat2 = re.compile(
-        rf"""(<PackageReference\b[^>]*\bVersion=["'])([^"']+)(["'][^>]*\bInclude=["']{re.escape(package)}["'])""",
+        rf"""(<Package(?:Reference|Version)\b[^>]*\bVersion=["'])([^"']+)(["'][^>]*\bInclude=["']{re.escape(package)}["'])""",
         flags=re.IGNORECASE,
     )
     updated, c2 = pat2.subn(rf"\g<1>{fixed_version}\g<3>", content)
