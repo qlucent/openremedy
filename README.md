@@ -388,11 +388,16 @@ Four public repositories validate the entire live remediation, real build/test v
 4. **Full Multi-Domain Playground — [qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)**:
    - Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`), plus Backstage `catalog-info.yaml` ownership routing, live Jira (`DEMO-1`..`DEMO-8`) & Slack summaries, `watch-prs`, and closed-loop `sync-feedback --vex-out` (PR `#1` merged → `FixMemoryStore`; PR `#3` closed → OpenVEX v0.2.0 `not_affected` for `CVE-2021-23337`).
 
+5. **Enterprise v2.0 Signal & Scale Validation (Live Replay Across Cloned Repos):**
+   - **Root-Cause Routing on Online Boutique:** Collapsed `19 → 12` FixUnits (**7 duplicate PRs saved** across 4 shared upstream clusters: `gcr.io/distroless/static`, `python:3.15.3-alpine`, `alpine:3.25.0`, and `terraform-google-modules/project-factory`).
+   - **Rollup PR Mode on NodeGoat:** Batched **7 non-critical, non-major npm upgrades** into **1 atomic Rollup PR** while keeping `CRITICAL` and major breaking jumps isolated.
+   - **Runtime Exposure Enrichment on Online Boutique:** Auto-detected both internet-facing Kubernetes endpoints (`Ingress/frontend-ingress` and `LoadBalancer/frontend-external`) from real repo manifests.
+
 ---
 
 ## Control Plane UI & Pre-PR Blast Radius Explorer
 
-Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-contained, air-gap-friendly Control Plane dashboard at **`/ui`** (zero Node build step or external CDNs). Below are real captures populated directly from the live `qlucent/openremedy-demo-app` E2E run:
+Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-contained, air-gap-friendly Control Plane dashboard at **`/ui`** (zero Node build step or external CDNs). Below are real captures populated directly from live GitHub E2E runs:
 
 ### Executive Summary & Control Plane Overview (`/ui`)
 *Two-pane enterprise console with left domain navigation, Remediation Posture gauge, domain readiness cards, scanner & integration coverage health, Pull Requests Requiring Attention, and a live Remediation Activity Feed:*
@@ -400,9 +405,19 @@ Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-containe
 ![OpenRemedy Control Plane Dashboard](docs/screenshots/control-plane-dashboard.png)
 
 ### Pre-PR Blast Radius & Dependency Impact Drawer (`Inspect Impact`)
-*Clicking any PR opens its offline dependency & runtime analysis—highlighting peer compatibility conflicts (`requests==2.28.0` vs `urllib3 2.8.0`), runtime side-effects, verified checks vs. blind spots, and an interactive Pre-Merge Developer Checklist:*
+*Clicking any PR opens its offline dependency & runtime analysis—highlighting peer compatibility conflicts (`requests==2.28.0` vs `urllib3 2.8.0`), runtime side-effects, verified checks vs. blind spots, Proposed Patch Diff Viewer, and an interactive Pre-Merge Developer Checklist:*
 
 ![OpenRemedy Blast Radius Impact Drawer](docs/screenshots/blast-radius-impact-drawer.png)
+
+### Fleet Remediation Campaigns (`/ui#campaigns`)
+*Canary-first Wave 0 gating, phased multi-repo waves, automatic failure-rate circuit breaker health, and live org-wide CVE burn-down across repositories:*
+
+![OpenRemedy Fleet Remediation Campaigns](docs/screenshots/fleet-campaigns.png)
+
+### SLA Compliance & Auditable Time-Bound Waivers (`/ui#sla`)
+*Policy-driven remediation deadlines (KEV 3d · Critical 7d · High 30d · Medium 90d), countdown tracking, and expiring risk acceptances that auto-resurface findings upon expiry:*
+
+![OpenRemedy SLA and Waivers](docs/screenshots/sla-waivers.png)
 
 ---
 
@@ -432,9 +447,13 @@ Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-containe
 ## Documentation, Security & License
 
 - **Policy-as-Code Reference:** [docs/configuration.md](docs/configuration.md)
+- **Fleet Remediation Campaigns:** [docs/fleet-campaigns.md](docs/fleet-campaigns.md)
+- **SLA Enforcement & Time-Bound Waivers:** [docs/sla-and-waivers.md](docs/sla-and-waivers.md)
+- **Runtime Reachability, Root-Cause & Rollup PRs:** [docs/runtime-exposure.md](docs/runtime-exposure.md)
 - **Plugin Authoring Guide:** [docs/plugin-authoring.md](docs/plugin-authoring.md)
 - **Fine-Tuning Guide (LoRA SFT/DPO/RLVR):** [examples/finetune/README.md](examples/finetune/README.md)
 - **Helm Chart & Compose:** [charts/openremedy](charts/openremedy) · [docker-compose.yml](docker-compose.yml)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Security Policy & Guarantees:** [SECURITY.md](SECURITY.md)
 - **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **License:** [Apache License 2.0](LICENSE)

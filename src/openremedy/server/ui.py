@@ -1301,6 +1301,9 @@ def render_dashboard_html(
     if (window.location.hash.startsWith('#inspect=')) {{
       const idx = parseInt(window.location.hash.slice(9), 10);
       if (!Number.isNaN(idx) && idx >= 0 && idx < PRS.length) openImpact(idx);
+    }} else if (window.location.hash) {{
+      const viewKey = window.location.hash.slice(1).toLowerCase();
+      if (['summary', 'prs', 'jobs', 'campaigns', 'sla', 'guardrails'].includes(viewKey)) showView(viewKey);
     }}
   </script>
 </body>
