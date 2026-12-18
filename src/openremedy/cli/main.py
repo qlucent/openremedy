@@ -351,28 +351,41 @@ def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
     port: int = typer.Option(8080, "--port", help="Bind port"),
     db_path: Path = typer.Option(Path("openremedy.db"), "--db", help="SQLite job store path"),
+    database_url: str | None = typer.Option(
+        None,
+        "--database-url",
+        envvar="OPENREMEDY_DATABASE_URL",
+        help="Optional PostgreSQL URL (postgresql://...) for multi-replica deployments",
+    ),
     max_open_prs: int = typer.Option(3, "--max-open-prs-per-repo", help="Per-repo open PR cap"),
 ) -> None:
-    """Start the OpenRemedy control-plane HTTP server (webhooks, job API, Prometheus /metrics)."""
+    """Start the OpenRemedy control-plane HTTP server (webhooks, /ui dashboard, job API, Prometheus /metrics)."""
     import uvicorn
 
     from openremedy.server.app import create_app
 
-    api = create_app(db_path=db_path, max_open_prs_per_repo=max_open_prs)
+    api = create_app(db_path=db_path, database_url=database_url, max_open_prs_per_repo=max_open_prs)
     uvicorn.run(api, host=host, port=port)
 
 
 @app.command("worker")
 def run_worker(
     db_path: Path = typer.Option(Path("openremedy.db"), "--db", help="SQLite job store path"),
+    database_url: str | None = typer.Option(
+        None,
+        "--database-url",
+        envvar="OPENREMEDY_DATABASE_URL",
+        help="Optional PostgreSQL URL (postgresql://...) for multi-replica workers",
+    ),
     poll_interval: float = typer.Option(5.0, "--poll-interval", help="Polling interval in seconds"),
     once: bool = typer.Option(False, "--once", help="Process a single queued job and exit"),
 ) -> None:
     """Run the OpenRemedy background worker processing queued remediation jobs."""
-    from openremedy.server.store import JobStore
+    from openremedy.server.store import create_job_store
     from openremedy.server.worker import RemediationWorker
 
-    worker = RemediationWorker(store=JobStore(db_path), poll_interval=poll_interval)
+    store = create_job_store(db_path=db_path, database_url=database_url)
+    worker = RemediationWorker(store=store, poll_interval=poll_interval)
     if once:
         res = worker.run_once()
         if res is None:
@@ -380,7 +393,7 @@ def run_worker(
         else:
             console.print(f"[green]Processed {res['id']} -> {res['status']} ({res['prs_opened']} PR/patch(es))[/green]")
         return
-    console.print(f"[cyan]OpenRemedy worker polling {db_path} every {poll_interval}s...[/cyan]")
+    console.print(f"[cyan]OpenRemedy worker polling every {poll_interval}s...[/cyan]")
     worker.run_forever()
 
 

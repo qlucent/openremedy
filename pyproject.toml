@@ -58,6 +58,9 @@ server = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
 ]
+postgres = [
+    "psycopg[binary]>=3.1.0",
+]
 
 [project.scripts]
 openremedy = "openremedy.cli.main:app"
