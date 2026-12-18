@@ -39,10 +39,16 @@ class OwnershipConfig(BaseModel):
 class NotificationsConfig(BaseModel):
     slack_webhook_env: str = "SLACK_WEBHOOK_URL"
     slack_channel: str | None = None
+    teams_webhook_env: str = "TEAMS_WEBHOOK_URL"
     jira_url: str | None = None
     jira_project: str | None = None
     jira_email: str | None = None
     jira_token_env: str = "JIRA_API_TOKEN"
+    servicenow_url: str | None = None
+    servicenow_table: str = "incident"
+    servicenow_group: str | None = None
+    servicenow_token_env: str = "SERVICENOW_API_TOKEN"
+    pagerduty_routing_key_env: str = "PAGERDUTY_ROUTING_KEY"
 
 
 class OpenRemedyConfig(BaseModel):

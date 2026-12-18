@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import typer
@@ -604,6 +605,12 @@ def remediate(
         jira_token=jira_token,
         jira_project=jira_project or policy_cfg.notifications.jira_project,
         jira_email=jira_email or policy_cfg.notifications.jira_email,
+        teams_webhook=os.environ.get(policy_cfg.notifications.teams_webhook_env),
+        servicenow_url=policy_cfg.notifications.servicenow_url or os.environ.get("SERVICENOW_URL"),
+        servicenow_token=os.environ.get(policy_cfg.notifications.servicenow_token_env),
+        servicenow_table=policy_cfg.notifications.servicenow_table,
+        servicenow_group=policy_cfg.notifications.servicenow_group,
+        pagerduty_routing_key=os.environ.get(policy_cfg.notifications.pagerduty_routing_key_env),
     )
     if control_plane_url:
         _publish_outcomes_to_control_plane(
