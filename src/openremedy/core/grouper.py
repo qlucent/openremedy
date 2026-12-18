@@ -108,6 +108,17 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
             return FixStrategy.DOCKERFILE_FIX
         return FixStrategy.IAC_FIX
 
+    if domain in {Domain.API, Domain.CICD}:
+        return FixStrategy.IAC_FIX
+
+    if domain == Domain.CLOUD:
+        if any(_norm_path(f.manifest_path or (f.location.file_path if f.location else "")).endswith(".tf") for f in findings):
+            return FixStrategy.IAC_FIX
+        return FixStrategy.SUGGEST_ONLY
+
+    if domain == Domain.SECRETS:
+        return FixStrategy.SUGGEST_ONLY
+
     return FixStrategy.SUGGEST_ONLY
 
 
@@ -169,6 +180,24 @@ def group_findings(
         elif f.domain == Domain.CONTAINER:
             group_key = f"img:{f.image_ref or file_path or 'Dockerfile'}"
             bucket_domain = Domain.CONTAINER
+        elif f.domain == Domain.SECRETS:
+            group_key = f"secrets:{f.rule_id or 'secret'}:{file_path}"
+            bucket_domain = Domain.SECRETS
+        elif f.domain == Domain.CLOUD:
+            res_uid = str(f.raw_metadata.get("resource_uid") or f.rule_id or f.id)
+            group_key = f"cloud:{f.rule_id or 'cspm'}:{res_uid}"
+            bucket_domain = Domain.CLOUD
+        elif f.domain == Domain.API or (
+            Path(file_path.lower()).name.startswith(("openapi", "swagger"))
+            and file_path.lower().endswith((".yaml", ".yml", ".json"))
+        ):
+            group_key = f"api:{file_path}"
+            bucket_domain = Domain.API
+        elif f.domain == Domain.CICD or (
+            ".github/workflows/" in file_path.lower() and file_path.lower().endswith((".yaml", ".yml"))
+        ):
+            group_key = f"cicd:{file_path}"
+            bucket_domain = Domain.CICD
         elif _is_k8s_or_tf_finding(f, file_path):
             # Unify Checkov + Trivy Config + Semgrep Kubernetes/Terraform rules into 1 PR per IaC file
             group_key = f"iac:{file_path}"
@@ -372,6 +401,22 @@ def _build_summary(domain: Domain, findings: list[Finding], *, is_rollup: bool =
             findings[0].location.file_path if findings[0].location else "IaC manifest"
         )
         return f"Harden {len(findings)} IaC misconfiguration(s) in {target}"
+    if domain == Domain.CLOUD:
+        provider = (findings[0].ecosystem or "cloud").upper()
+        return f"Remediate {len(findings)} {provider} cloud posture finding(s): {findings[0].title[:80]}"
+    if domain == Domain.API:
+        target = findings[0].manifest_path or (
+            findings[0].location.file_path if findings[0].location else "OpenAPI spec"
+        )
+        return f"Harden {len(findings)} API security issue(s) in {target}"
+    if domain == Domain.CICD:
+        target = findings[0].manifest_path or (
+            findings[0].location.file_path if findings[0].location else "CI workflow"
+        )
+        return f"Harden {len(findings)} CI/CD workflow rule(s) in {target}"
+    if domain == Domain.SECRETS:
+        loc = findings[0].location.file_path if findings[0].location else "repository"
+        return f"Rotate & remove hardcoded secret ({findings[0].rule_id or 'secret'}) in {loc}"
     rule = findings[0].rule_id or findings[0].title
     loc = findings[0].location.file_path if findings[0].location else "source"
     return f"Fix {rule} in {loc}"

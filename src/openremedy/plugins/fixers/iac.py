@@ -317,7 +317,7 @@ class IaCHardeningFixer:
     name = "iac_fix"
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
-        return fix_unit.domain == Domain.IAC and bool(fix_unit.target_files)
+        return fix_unit.domain in {Domain.IAC, Domain.CLOUD, Domain.API, Domain.CICD} and bool(fix_unit.target_files)
 
     def propose_fix(
         self,

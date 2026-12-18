@@ -46,8 +46,17 @@ def render_dashboard_html(
     sla_breached_count = int(sla_data.get("breached") or metrics.get("sla_breached") or 0)
 
     risk_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    dom_counts = {"package": 0, "container": 0, "code": 0, "iac": 0}
-    dom_high_risk = {"package": 0, "container": 0, "code": 0, "iac": 0}
+    dom_counts = {
+        "package": 0,
+        "container": 0,
+        "code": 0,
+        "iac": 0,
+        "cloud": 0,
+        "api": 0,
+        "cicd": 0,
+        "secrets": 0,
+    }
+    dom_high_risk = {k: 0 for k in dom_counts}
     total_conflicts = 0
     total_warnings = 0
 
@@ -100,6 +109,10 @@ def render_dashboard_html(
     cnt_score, cnt_tone, cnt_sub = _dom_score("container")
     cod_score, cod_tone, cod_sub = _dom_score("code")
     iac_score, iac_tone, iac_sub = _dom_score("iac")
+    cld_score, cld_tone, cld_sub = _dom_score("cloud")
+    api_score, api_tone, api_sub = _dom_score("api")
+    cicd_score, cicd_tone, cicd_sub = _dom_score("cicd")
+    sec_score, sec_tone, sec_sub = _dom_score("secrets")
 
     # Attention rows (sorted by blast risk severity: critical -> high -> medium -> low)
     risk_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -609,6 +622,22 @@ def render_dashboard_html(
         <span class="nav-left"><span class="nav-dot"></span>Infra-as-Code</span>
         <span class="nav-badge {iac_tone}">{iac_score}</span>
       </button>
+      <button class="nav-item" type="button" data-nav="dom-cloud" onclick="showPRsFiltered('cloud','')">
+        <span class="nav-left"><span class="nav-dot"></span>Cloud Posture</span>
+        <span class="nav-badge {cld_tone}">{cld_score}</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="dom-api" onclick="showPRsFiltered('api','')">
+        <span class="nav-left"><span class="nav-dot"></span>API Security</span>
+        <span class="nav-badge {api_tone}">{api_score}</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="dom-cicd" onclick="showPRsFiltered('cicd','')">
+        <span class="nav-left"><span class="nav-dot"></span>CI/CD Supply Chain</span>
+        <span class="nav-badge {cicd_tone}">{cicd_score}</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="dom-secrets" onclick="showPRsFiltered('secrets','')">
+        <span class="nav-left"><span class="nav-dot"></span>Secrets</span>
+        <span class="nav-badge {sec_tone}">{sec_score}</span>
+      </button>
       <button class="nav-item" type="button" data-nav="dom-critical" onclick="showPRsFiltered('','critical')">
         <span class="nav-left"><span class="nav-dot"></span>Critical Blast Risk</span>
         <span class="nav-badge {'crit' if risk_counts['critical'] else 'good'}">{risk_counts['critical']}</span>
@@ -640,7 +669,7 @@ def render_dashboard_html(
     <header class="topbar">
       <div>
         <h1 id="page-title" class="top-title">Executive Summary</h1>
-        <div id="page-sub" class="top-sub">Evidence window: {esc(latest_ts)} &middot; 4 security domains &middot; Pre-PR Blast Radius active</div>
+        <div id="page-sub" class="top-sub">Evidence window: {esc(latest_ts)} &middot; 8 security domains &middot; Pre-PR Blast Radius active</div>
       </div>
       <div class="top-controls">
         <span class="env-pill">CONTROL PLANE</span>
@@ -694,7 +723,7 @@ def render_dashboard_html(
               </div>
             </div>
             <div class="gauge-title">Remediation Posture</div>
-            <div class="gauge-sub">4 domains &middot; {total_prs} tracked PRs</div>
+            <div class="gauge-sub">8 domains &middot; {total_prs} tracked PRs</div>
           </div>
 
           <div class="metric-grid">
@@ -858,6 +887,10 @@ def render_dashboard_html(
             <option value="container">Containers (Docker)</option>
             <option value="code">Code (SAST)</option>
             <option value="iac">Infra-as-Code (IaC)</option>
+            <option value="cloud">Cloud Posture (CSPM)</option>
+            <option value="api">API Security (OpenAPI)</option>
+            <option value="cicd">CI/CD Supply Chain</option>
+            <option value="secrets">Secrets (Gitleaks)</option>
           </select>
           <select id="f-outcome" class="flt" onchange="filterPRs()">
             <option value="">All Outcomes</option>

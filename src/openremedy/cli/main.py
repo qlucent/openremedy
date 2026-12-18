@@ -34,8 +34,10 @@ from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
 from openremedy.plugins.scanners.osv import OsvScanner
+from openremedy.plugins.scanners.prowler import ProwlerScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.semgrep import SemgrepScanner
+from openremedy.plugins.scanners.spectral import SpectralScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
 from openremedy.plugins.scm.github import GitHubSCM
 from openremedy.plugins.scm.gitlab import GitLabSCM
@@ -78,6 +80,8 @@ def _ingest_reports(
     checkov: list[Path] | None = None,
     osv: list[Path] | None = None,
     gitleaks: list[Path] | None = None,
+    prowler: list[Path] | None = None,
+    spectral: list[Path] | None = None,
     reports_dir: Path | None = None,
     repo_url: str = "",
 ) -> list[Finding]:
@@ -89,6 +93,8 @@ def _ingest_reports(
     checkov_scanner = CheckovScanner()
     osv_scanner = OsvScanner()
     gitleaks_scanner = GitleaksScanner()
+    prowler_scanner = ProwlerScanner()
+    spectral_scanner = SpectralScanner()
 
     for path in sarif:
         findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
@@ -104,6 +110,10 @@ def _ingest_reports(
         findings.extend(osv_scanner.ingest(path, repo_url=repo_url))
     for path in gitleaks or []:
         findings.extend(gitleaks_scanner.ingest(path, repo_url=repo_url))
+    for path in prowler or []:
+        findings.extend(prowler_scanner.ingest(path, repo_url=repo_url))
+    for path in spectral or []:
+        findings.extend(spectral_scanner.ingest(path, repo_url=repo_url))
     if reports_dir is not None:
         auto_findings, _ = ingest_reports_directory(reports_dir, repo_url=repo_url)
         findings.extend(auto_findings)
@@ -179,6 +189,8 @@ def plan(
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
+    prowler: list[Path] = typer.Option([], "--prowler", help="Prowler Cloud CSPM OCSF/JSON report(s)"),
+    spectral: list[Path] = typer.Option([], "--spectral", help="Spectral OpenAPI security linter JSON report(s)"),
     reports_dir: Path | None = typer.Option(
         None,
         "--reports-dir",
@@ -225,6 +237,8 @@ def plan(
         checkov=checkov,
         osv=osv,
         gitleaks=gitleaks,
+        prowler=prowler,
+        spectral=spectral,
         reports_dir=reports_dir,
         repo_url=repo_url,
     )
@@ -312,6 +326,8 @@ def remediate(
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
+    prowler: list[Path] = typer.Option([], "--prowler", help="Prowler Cloud CSPM OCSF/JSON report(s)"),
+    spectral: list[Path] = typer.Option([], "--spectral", help="Spectral OpenAPI security linter JSON report(s)"),
     reports_dir: Path | None = typer.Option(
         None,
         "--reports-dir",
@@ -403,6 +419,8 @@ def remediate(
         checkov=checkov,
         osv=osv,
         gitleaks=gitleaks,
+        prowler=prowler,
+        spectral=spectral,
         reports_dir=reports_dir,
         repo_url=effective_repo_url,
     )

@@ -11,8 +11,10 @@ from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
 from openremedy.plugins.scanners.osv import OsvScanner
+from openremedy.plugins.scanners.prowler import ProwlerScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
 from openremedy.plugins.scanners.semgrep import SemgrepScanner
+from openremedy.plugins.scanners.spectral import SpectralScanner
 from openremedy.plugins.scanners.trivy import TrivyScanner
 
 
@@ -105,6 +107,8 @@ def ingest_reports_directory(
         "checkov": CheckovScanner(),
         "osv": OsvScanner(),
         "gitleaks": GitleaksScanner(),
+        "prowler": ProwlerScanner(),
+        "spectral": SpectralScanner(),
     }
     if extra_scanners:
         scanners.update(extra_scanners)

@@ -15,6 +15,10 @@ class Domain(StrEnum):
     CONTAINER = "container"
     CODE = "code"
     IAC = "iac"
+    CLOUD = "cloud"
+    API = "api"
+    CICD = "cicd"
+    SECRETS = "secrets"
 
 
 class Severity(StrEnum):

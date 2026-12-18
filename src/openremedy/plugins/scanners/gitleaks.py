@@ -74,7 +74,7 @@ class GitleaksScanner(ScannerPlugin):
             findings.append(
                 Finding(
                     scanner="gitleaks",
-                    domain=Domain.CODE,
+                    domain=Domain.SECRETS,
                     severity=_severity_for_rule(rule_id),
                     cwe_ids=["CWE-798"],
                     rule_id=f"gitleaks:{rule_id}",
