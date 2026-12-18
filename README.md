@@ -377,8 +377,8 @@ A dedicated public playground repository — **[qlucent/openremedy-demo-app](htt
 
 Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-contained, air-gap-friendly Control Plane dashboard at **`/ui`** (zero Node build step or external CDNs). Below are real captures populated directly from the live `qlucent/openremedy-demo-app` E2E run:
 
-### Control Plane Overview (`/ui`)
-*5-step protection pipeline, live KPI summary cards, Blast Radius risk distribution bar, quick risk filters, and tracked PR table with one-click impact inspection:*
+### Executive Summary & Control Plane Overview (`/ui`)
+*Two-pane enterprise console with left domain navigation, Remediation Posture gauge, domain readiness cards, scanner & integration coverage health, Pull Requests Requiring Attention, and a live Remediation Activity Feed:*
 
 ![OpenRemedy Control Plane Dashboard](docs/screenshots/control-plane-dashboard.png)
 
