@@ -441,6 +441,16 @@ def remediate(
         help="Directory or .jsonl path for partitioned CloudEvents/OCSF output (S3/GCS/Snowflake/BigQuery)",
     ),
     event_format: str = typer.Option("cloudevents", "--event-format", help="Event schema: cloudevents | ocsf"),
+    shadow_mode: bool = typer.Option(
+        False,
+        "--shadow-mode",
+        help="Audit-only rollout mode: generate & sandbox-verify patches with ZERO PRs opened and ZERO remote writes",
+    ),
+    shadow_report: Path | None = typer.Option(
+        None,
+        "--shadow-report",
+        help="Optional Markdown output path for the executive Shadow Rollout Readiness Report",
+    ),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -537,9 +547,9 @@ def remediate(
         if sandbox == "docker"
         else LocalSandbox(policy_guard=policy_guard, extra_env=policy_cfg.network.to_env_dict())
     )
-    if not dry_run and github_repo:
+    if not dry_run and not shadow_mode and github_repo:
         scm = GitHubSCM(repo=github_repo, api_base_url=github_api_url)
-    elif not dry_run and gitlab_project:
+    elif not dry_run and not shadow_mode and gitlab_project:
         scm = GitLabSCM(project_path=gitlab_project, gitlab_url=gitlab_url)
     else:
         scm = LocalGitSCM()
@@ -569,7 +579,8 @@ def remediate(
             min_severity=min_severity if min_severity is not None else policy_cfg.min_severity,
             max_prs_per_run=max_prs if max_prs is not None else policy_cfg.max_prs_per_run,
             max_retries=policy_cfg.max_retries,
-            dry_run=dry_run,
+            dry_run=True if shadow_mode else dry_run,
+            shadow_mode=shadow_mode,
             skip_unfixed_packages=policy_cfg.skip_unfixed_packages,
             skip_unreachable=skip_unreachable or policy_cfg.skip_unreachable,
             verify_poc=verify_poc,
@@ -600,23 +611,34 @@ def remediate(
         delivered = dispatch_events_to_sinks(outcomes, repo_url=effective_repo, sinks=eff_sinks)
         console.print(f"[cyan]Streamed remediation events to {len(delivered)} enterprise sink(s): {delivered}[/cyan]")
     owner = ownership_resolver.resolve(repo_url=effective_repo) if ownership_resolver else None
-    dispatch_notifications(
-        outcomes,
-        repo_url=effective_repo,
-        owner=owner,
-        slack_webhook=slack_webhook,
-        slack_channel=slack_channel or policy_cfg.notifications.slack_channel,
-        jira_url=jira_url or policy_cfg.notifications.jira_url,
-        jira_token=jira_token,
-        jira_project=jira_project or policy_cfg.notifications.jira_project,
-        jira_email=jira_email or policy_cfg.notifications.jira_email,
-        teams_webhook=os.environ.get(policy_cfg.notifications.teams_webhook_env),
-        servicenow_url=policy_cfg.notifications.servicenow_url or os.environ.get("SERVICENOW_URL"),
-        servicenow_token=os.environ.get(policy_cfg.notifications.servicenow_token_env),
-        servicenow_table=policy_cfg.notifications.servicenow_table,
-        servicenow_group=policy_cfg.notifications.servicenow_group,
-        pagerduty_routing_key=os.environ.get(policy_cfg.notifications.pagerduty_routing_key_env),
-    )
+    if shadow_mode:
+        console.print(
+            "[cyan]Shadow Mode active: verified fixes in sandbox with 0 PRs opened and 0 ITSM/ChatOps notifications sent.[/cyan]"
+        )
+    else:
+        dispatch_notifications(
+            outcomes,
+            repo_url=effective_repo,
+            owner=owner,
+            slack_webhook=slack_webhook,
+            slack_channel=slack_channel or policy_cfg.notifications.slack_channel,
+            jira_url=jira_url or policy_cfg.notifications.jira_url,
+            jira_token=jira_token,
+            jira_project=jira_project or policy_cfg.notifications.jira_project,
+            jira_email=jira_email or policy_cfg.notifications.jira_email,
+            teams_webhook=os.environ.get(policy_cfg.notifications.teams_webhook_env),
+            servicenow_url=policy_cfg.notifications.servicenow_url or os.environ.get("SERVICENOW_URL"),
+            servicenow_token=os.environ.get(policy_cfg.notifications.servicenow_token_env),
+            servicenow_table=policy_cfg.notifications.servicenow_table,
+            servicenow_group=policy_cfg.notifications.servicenow_group,
+            pagerduty_routing_key=os.environ.get(policy_cfg.notifications.pagerduty_routing_key_env),
+        )
+    if shadow_report is not None:
+        from openremedy.core.discovery import render_shadow_readiness_markdown
+
+        shadow_report.parent.mkdir(parents=True, exist_ok=True)
+        shadow_report.write_text(render_shadow_readiness_markdown(outcomes, effective_repo), encoding="utf-8")
+        console.print(f"[green]Wrote Shadow Rollout Readiness Report to {shadow_report}[/green]")
     if control_plane_url:
         _publish_outcomes_to_control_plane(
             control_plane_url=control_plane_url,
@@ -1553,6 +1575,69 @@ def doctor_cmd(
         console.print(f"[green]Wrote doctor report to {json_out}[/green]")
     if not report.ready:
         raise typer.Exit(code=1)
+
+
+@app.command("discover")
+def discover_cmd(
+    github_org: str | None = typer.Option(None, "--github-org", help="GitHub Organization name to auto-discover"),
+    gitlab_group: str | None = typer.Option(None, "--gitlab-group", help="GitLab Group path to auto-discover"),
+    github_api_url: str = typer.Option("https://api.github.com", "--github-api-url", help="GitHub or GHES API URL"),
+    gitlab_url: str = typer.Option("https://gitlab.com", "--gitlab-url", help="GitLab or self-hosted GitLab URL"),
+    topic: list[str] = typer.Option([], "--topic", help="Optional topic filter (repeatable)"),
+    language: list[str] = typer.Option([], "--language", help="Optional primary language filter (repeatable)"),
+    canary_count: int = typer.Option(2, "--canary-count", help="Number of Wave-0 canary repositories"),
+    wave_size: int = typer.Option(10, "--wave-size", help="Repositories per rollout wave after canary"),
+    min_severity: str = typer.Option("high", "--min-severity", help="Default campaign minimum severity"),
+    out: Path = typer.Option(Path("fleet-campaign.yaml"), "--out", help="Output path for generated Fleet Campaign YAML"),
+) -> None:
+    """Zero-touch org onboarding: enumerate GitHub Org / GitLab Group repos and emit a canary-first fleet-campaign.yaml."""
+    from openremedy.core.discovery import (
+        build_fleet_campaign_from_repos,
+        discover_github_org_repos,
+        discover_gitlab_group_repos,
+        write_fleet_campaign_yaml,
+    )
+
+    if not github_org and not gitlab_group:
+        console.print("[red]Specify either --github-org <org> or --gitlab-group <group>.[/red]")
+        raise typer.Exit(code=2)
+
+    if github_org:
+        org_name = github_org
+        repos = discover_github_org_repos(
+            github_org,
+            token=os.environ.get("GITHUB_TOKEN"),
+            api_base_url=github_api_url,
+            include_topics=topic or None,
+            languages=language or None,
+        )
+    else:
+        assert gitlab_group is not None
+        org_name = gitlab_group
+        repos = discover_gitlab_group_repos(
+            gitlab_group,
+            token=os.environ.get("GITLAB_TOKEN"),
+            gitlab_url=gitlab_url,
+            include_topics=topic or None,
+        )
+
+    campaign = build_fleet_campaign_from_repos(
+        org_name,
+        repos,
+        canary_count=canary_count,
+        wave_size=wave_size,
+        min_severity=min_severity,
+    )
+    write_fleet_campaign_yaml(campaign, out)
+    canary_n = sum(1 for r in campaign["repos"] if r["tier"] == "canary")
+    console.print(
+        f"[bold green]Discovered {len(repos)} repository(ies)[/bold green] in [cyan]{org_name}[/cyan] "
+        f"({canary_n} Wave-0 canary, {len(repos) - canary_n} phased rollout) -> [bold]{out}[/bold]"
+    )
+    console.print(
+        "Next: run `openremedy remediate --shadow-mode --shadow-report shadow-readiness.md ...` "
+        "or create the fleet campaign via `openremedy campaign create --manifest " + str(out) + "`."
+    )
 
 
 if __name__ == "__main__":

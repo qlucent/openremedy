@@ -38,6 +38,7 @@ class OrchestratorConfig:
     max_retries: int = 2
     max_prs_per_run: int = 3
     dry_run: bool = True
+    shadow_mode: bool = False
     draft_pr: bool = False
     skip_unfixed_packages: bool = True
     skip_unreachable: bool = False
@@ -146,7 +147,7 @@ class RemediationOrchestrator:
                 continue
 
             outcome = self.remediate_unit(unit, workspace_dir, ecosystem_profile, owner=resolved_owner)
-            if outcome.status in {"pr_opened", "dry_run_verified"}:
+            if outcome.status in {"pr_opened", "dry_run_verified", "shadow_verified"}:
                 opened_count += 1
             outcomes.append(outcome)
 
@@ -312,13 +313,16 @@ class RemediationOrchestrator:
                     )
                     patch = patch.model_copy(update={"impact": impact})
                     unit_draft = effective_draft or self.policy_config.should_draft_for_impact(impact.risk_level)
-                    pr_url = self.scm.create_or_update_pr(
-                        workspace_dir=workspace_dir,
-                        fix_unit=unit,
-                        patch=patch,
-                        verification=verification,
-                        draft=unit_draft,
-                    )
+                    if self.config.shadow_mode:
+                        pr_url = None
+                    else:
+                        pr_url = self.scm.create_or_update_pr(
+                            workspace_dir=workspace_dir,
+                            fix_unit=unit,
+                            patch=patch,
+                            verification=verification,
+                            draft=unit_draft,
+                        )
                     self._record_trajectory(
                         TrajectoryRecord(
                             trajectory_id=traj_id,
@@ -345,16 +349,28 @@ class RemediationOrchestrator:
                             ecosystem=str(ecosystem_profile.get("name", "unknown")),
                         )
                     draft_suffix = " [DRAFT]" if unit_draft else ""
+                    if self.config.shadow_mode:
+                        status_str = "shadow_verified"
+                        mode_note = " [SHADOW: 0 PRs opened]"
+                    elif self.config.dry_run:
+                        status_str = "dry_run_verified"
+                        mode_note = ""
+                    else:
+                        status_str = "pr_opened"
+                        mode_note = ""
                     return RemediationOutcome(
                         fix_unit=unit,
-                        status="dry_run_verified" if self.config.dry_run else "pr_opened",
+                        status=status_str,
                         patch=patch,
                         verification=verification,
                         impact=impact,
                         draft=unit_draft,
                         pr_url=pr_url,
                         trajectory_id=traj_id,
-                        message=f"Verified via {fixer.name} (attempt {attempt}; risk={impact.risk_level.value.upper()}{draft_suffix}).",
+                        message=(
+                            f"Verified via {fixer.name} (attempt {attempt}; "
+                            f"risk={impact.risk_level.value.upper()}{draft_suffix}){mode_note}."
+                        ),
                     )
 
                 # Record failed attempt for DPO/GRPO learning and feed error back for retry
