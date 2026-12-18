@@ -20,7 +20,10 @@ _CO_UPGRADE_TRIGGERS: tuple[tuple[str, int, tuple[str, ...]], ...] = (
 
 
 def _norm_path(path: str | None) -> str:
-    return (path or "").replace("\\", "/").lstrip("./")
+    norm = (path or "").replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
 
 
 def _is_dockerfile_path(path: str) -> bool:

@@ -363,10 +363,19 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 
 ## Live Public End-to-End Integration
 
-Two public repositories validate the entire live remediation loop on GitHub Actions with **zero mocked scanners**:
+Four public repositories validate the entire live remediation, real build/test verification, Blast Radius Draft gating, and fine-tune/RAG telemetry loop on GitHub Actions with **zero mocked scanners**:
 
-1. **Real-World Upstream OSS Mirror — [qlucent/openremedy-eval-nodegoat](https://github.com/qlucent/openremedy-eval-nodegoat)** *(clean evaluation snapshot of `OWASP/NodeGoat`)*:
-   - Ran real **Trivy (`fs` + `config`), Checkov, and Semgrep** → **OpenRemedy `v1.5.0`** (`--open-pr --sync-lockfiles`) → real **GitHub PRs (`#1`–`#5`)** with native `npm install --package-lock-only` SHA-512 lockfile regeneration, cross-scanner `Dockerfile` deduplication, and automatic Blast Radius Draft gating:
+1. **Famous Polyglot Microservices — [qlucent/openremedy-eval-online-boutique](https://github.com/qlucent/openremedy-eval-online-boutique)** *(snapshot of `GoogleCloudPlatform/microservices-demo`, 21k+ stars — 12 microservices across Go, Python, Java/Gradle, C#/.NET, Node.js, K8s & Terraform)*:
+   - Real **Trivy (`fs` + `config`), Checkov (multi-dir JSON), and Semgrep** detected 160 findings collapsed into 19 deduplicated `FixUnit`s.
+   - Opened **6 cross-scanner deduplicated Draft PRs (`#1`–`#6`)** across Python (`recommendationservice`, `loadgenerator`), Go (`frontend`, `productcatalogservice`), C#/.NET (`cartservice`), and Java (`adservice`) Dockerfiles (`HIGH` Blast Risk auto-drafted due to Kubernetes manifest consumers; 6/6 syntax verified).
+   - **Fine-Tune & RAG Telemetry Verified:** Logged **8 trajectories** (`6` verified passes + `2` recorded failures — including `PatchPolicyGuard` blocking an oversized 416-line K8s manifest diff on `release/kubernetes-manifests.yaml` as a negative RLVR reward `-1.0`), populated **6 redacted `FixMemoryStore` RAG entries**, and exported **`SFT=6`**, **`RLVR=7`** datasets.
+
+2. **Famous Java / Spring Boot Application — [qlucent/openremedy-eval-webgoat](https://github.com/qlucent/openremedy-eval-webgoat)** *(snapshot of `WebGoat/WebGoat`, 9.5k+ stars — Java 25 / Spring Boot 4 / Maven)*:
+   - Real **Trivy (`fs` + `config`)** + **OpenRemedy** resolved the Maven `<properties>` indirection (`<xstream.version>1.4.5</xstream.version>` → `1.4.21`) in a surgical 1-line PR ([`#10`](https://github.com/qlucent/openremedy-eval-webgoat/pull/10)) clearing **23 CVEs (13 CWEs)**.
+   - **Real JUnit 5 Verification:** Executed `./mvnw test` directly on the PR branch — **136/136 tests passed (0 failures, 0 errors)**. Logged trajectory, redacted `FixMemoryStore` RAG entry, and exported `SFT=1`, `RLVR=1`.
+
+3. **Real-World Node.js App — [qlucent/openremedy-eval-nodegoat](https://github.com/qlucent/openremedy-eval-nodegoat)** *(snapshot of `OWASP/NodeGoat`)*:
+   - Ran real **Trivy (`fs` + `config`), Checkov, and Semgrep** → **OpenRemedy** (`--open-pr --sync-lockfiles`) → real **GitHub PRs (`#1`–`#5`)** with native `npm install --package-lock-only` SHA-512 lockfile regeneration, cross-scanner `Dockerfile` deduplication, and automatic Blast Radius Draft gating:
 
    | PR | Package Upgrade | Blast Risk | Draft PR | Peer / Lockfile Impact Detected | `npm ci` Check | `node -c` |
    | :--- | :--- | :---: | :---: | :--- | :---: | :---: |
@@ -376,7 +385,7 @@ Two public repositories validate the entire live remediation loop on GitHub Acti
    | `#4` | `proxy-addr → 2.0.8` | `LOW` | No | Patch bump (opened Ready-for-Review) | **PASS** | **PASS** |
    | `#5` | `bson → 1.1.4` | `MEDIUM` | Yes | Transitive minor jump | **PASS** | **PASS** |
 
-2. **Full Multi-Domain Playground — [qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)**:
+4. **Full Multi-Domain Playground — [qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)**:
    - Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`), plus Backstage `catalog-info.yaml` ownership routing, live Jira (`DEMO-1`..`DEMO-8`) & Slack summaries, `watch-prs`, and closed-loop `sync-feedback --vex-out` (PR `#1` merged → `FixMemoryStore`; PR `#3` closed → OpenVEX v0.2.0 `not_affected` for `CVE-2021-23337`).
 
 ---

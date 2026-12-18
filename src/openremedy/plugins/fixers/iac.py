@@ -507,18 +507,27 @@ def _harden_kubernetes_yaml(content: str, rule_ids: set[str]) -> tuple[str, list
         return content, []
 
     rule_ids = _normalize_semgrep_k8s_rules(rule_ids)
+    # Preserve leading comment/license header before the first '---' separator
+    leading_prefix = ""
+    yaml_body = content
+    m_head = re.match(r"^((?:[ \t]*#[^\n]*\r?\n|[ \t]*\r?\n)+---\r?\n)", content)
+    if m_head:
+        leading_prefix = m_head.group(1)
+        yaml_body = content[len(leading_prefix):]
+
     ryaml = None
     if _RuamelYAML is not None:
         try:
             ryaml = _RuamelYAML(typ="rt")
             ryaml.preserve_quotes = True
-            docs = list(ryaml.load_all(content))
+            ryaml.width = 4096
+            docs = list(ryaml.load_all(yaml_body))
         except Exception:
             ryaml = None
             docs = []
     if ryaml is None:
         try:
-            docs = list(yaml.safe_load_all(content))
+            docs = list(yaml.safe_load_all(yaml_body))
         except yaml.YAMLError:
             return content, []
 
@@ -591,10 +600,10 @@ def _harden_kubernetes_yaml(content: str, rule_ids: set[str]) -> tuple[str, list
     if ryaml is not None:
         buf = io.StringIO()
         ryaml.dump_all(docs, buf)
-        return buf.getvalue(), applied
+        return leading_prefix + buf.getvalue(), applied
 
     rendered = yaml.dump_all(docs, Dumper=_NoAliasSafeDumper, sort_keys=False)
-    return rendered, applied
+    return leading_prefix + rendered, applied
 
 
 def _extract_pod_spec(doc: dict[str, Any], kind: str) -> dict[str, Any] | None:

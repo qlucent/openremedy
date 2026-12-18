@@ -140,3 +140,45 @@ def test_checkov_scanner_parses_concatenated_multi_document_json(tmp_path: Path)
     findings = CheckovScanner().ingest(report, repo_url="acme/polyglot")
     assert len(findings) == 2
     assert {f.rule_id for f in findings} == {"CKV_K8S_22", "CKV_AWS_20"}
+
+
+def test_norm_path_preserves_dot_directories_and_k8s_preserves_license_header_and_long_image(
+    tmp_path: Path,
+) -> None:
+    from openremedy.core.grouper import _norm_path
+
+    assert _norm_path(".github/terraform/main.tf") == ".github/terraform/main.tf"
+    assert _norm_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+
+    long_img = "us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/adservice:v0.10.7"
+    k8s_file = tmp_path / "release.yaml"
+    k8s_file.write_text(
+        "# Copyright 2025 Example Corp\n"
+        "# Licensed under Apache 2.0\n"
+        "---\n"
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "metadata:\n"
+        "  name: adservice\n"
+        "spec:\n"
+        "  template:\n"
+        "    spec:\n"
+        "      containers:\n"
+        "        - name: server\n"
+        f"          image: {long_img}\n",
+        encoding="utf-8",
+    )
+    finding = Finding(
+        scanner="checkov",
+        domain=Domain.IAC,
+        severity=Severity.HIGH,
+        rule_id="CKV_K8S_38",
+        title="automount token",
+        location=CodeLocation(file_path="release.yaml", start_line=1),
+    )
+    unit = group_findings([finding], min_severity=Severity.LOW)[0]
+    patch = IaCHardeningFixer().propose_fix(unit, tmp_path)
+    assert patch is not None
+    rendered = patch.edits[0].new_content
+    assert rendered.startswith("# Copyright 2025 Example Corp\n# Licensed under Apache 2.0\n---\n")
+    assert f"image: {long_img}" in rendered
