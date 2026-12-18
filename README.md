@@ -363,13 +363,21 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 
 ## Live Public End-to-End Integration
 
-A dedicated public playground repository — **[qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)** — validates the entire live pipeline on GitHub Actions with zero mocked scanners:
+Two public repositories validate the entire live remediation loop on GitHub Actions with **zero mocked scanners**:
 
-- **Real Multi-Scanner Execution:** Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against vulnerable Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json` + `package-lock.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`) assets.
-- **Verified Live PR Creation, Auto-Draft & Idempotency:** Opens isolated, policy-checked Pull Requests (`#1`–`#10` across Terraform, Kubernetes, Node `lodash`, Python `urllib3`/`requests`, Dockerfile, and Semgrep autofix) respecting auto-loaded `openremedy.yaml` (`max_prs_per_run: 8`, `auto_draft_min_risk: medium`) and updates existing PRs idempotently on re-runs.
-- **Pre-PR Blast Radius & Peer Conflict Detection:** Live PR `#7` (`urllib3 1.26.5 → 2.8.0`) automatically flagged **`CRITICAL`** blast risk, caught the exact sibling conflict with `requests==2.28.0` (`requests < 2.31 constrains urllib3 < 2.0`), separated verified checks from blind spots, and generated an interactive Pre-Merge Review Checklist.
-- **Live Ownership & Notifications:** Resolves team ownership from Backstage `catalog-info.yaml` and dispatches live Jira issue payloads (`DEMO-1`..`DEMO-8`) plus a Slack Block Kit summary (`#openremedy-demo`).
-- **Closed-Loop Feedback & OpenVEX:** Verified live with `openremedy watch-prs` and `openremedy sync-feedback --vex-out` — merging PR `#1` promoted the diff into `FixMemoryStore`, while closing PR `#3` with a dismissal comment emitted an **OpenVEX v0.2.0** `not_affected` statement for `CVE-2021-23337`.
+1. **Real-World Upstream OSS Mirror — [qlucent/openremedy-eval-nodegoat](https://github.com/qlucent/openremedy-eval-nodegoat)** *(clean evaluation snapshot of `OWASP/NodeGoat`)*:
+   - Ran real **Trivy (`fs` + `config`), Checkov, and Semgrep** → **OpenRemedy `v1.5.0`** (`--open-pr --sync-lockfiles`) → real **GitHub PRs (`#1`–`#5`)** with native `npm install --package-lock-only` SHA-512 lockfile regeneration, cross-scanner `Dockerfile` deduplication, and automatic Blast Radius Draft gating:
+
+   | PR | Package Upgrade | Blast Risk | Draft PR | Peer / Lockfile Impact Detected | `npm ci` Check | `node -c` |
+   | :--- | :--- | :---: | :---: | :--- | :---: | :---: |
+   | `#1` | `tar → 8.0.2` | `CRITICAL` | Yes | Transitive major jump + parent dep conflicts | **PASS** | **PASS** |
+   | `#2` | `underscore → 1.13.8` | `MEDIUM` | Yes | Direct minor jump + JS call-sites | **PASS** | **PASS** |
+   | `#3` | `set-value → 4.0.1` | `CRITICAL` | Yes | `cache-base` & `union-value` peer conflicts | **PASS** | **PASS** |
+   | `#4` | `proxy-addr → 2.0.8` | `LOW` | No | Patch bump (opened Ready-for-Review) | **PASS** | **PASS** |
+   | `#5` | `bson → 1.1.4` | `MEDIUM` | Yes | Transitive minor jump | **PASS** | **PASS** |
+
+2. **Full Multi-Domain Playground — [qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)**:
+   - Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`), plus Backstage `catalog-info.yaml` ownership routing, live Jira (`DEMO-1`..`DEMO-8`) & Slack summaries, `watch-prs`, and closed-loop `sync-feedback --vex-out` (PR `#1` merged → `FixMemoryStore`; PR `#3` closed → OpenVEX v0.2.0 `not_affected` for `CVE-2021-23337`).
 
 ---
 
