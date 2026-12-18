@@ -424,6 +424,22 @@ def remediate(
         "--runtime-context",
         help="Runtime SBOM (CycloneDX), eBPF/Tetragon snapshot, or runtime exposure YAML/JSON",
     ),
+    event_sink_url: str | None = typer.Option(
+        None,
+        "--event-sink-url",
+        help="Stream CloudEvents/OCSF remediation events directly to Splunk HEC, Datadog, Elastic, Kafka REST, or webhook URL",
+    ),
+    event_sink_preset: str = typer.Option(
+        "generic_webhook",
+        "--event-sink-preset",
+        help="Sink preset: generic_webhook | splunk_hec | datadog | elastic",
+    ),
+    ndjson_sink: Path | None = typer.Option(
+        None,
+        "--ndjson-sink",
+        help="Directory or .jsonl path for partitioned CloudEvents/OCSF output (S3/GCS/Snowflake/BigQuery)",
+    ),
+    event_format: str = typer.Option("cloudevents", "--event-format", help="Event schema: cloudevents | ocsf"),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
@@ -559,6 +575,24 @@ def remediate(
 
     outcomes = orchestrator.run(findings, workspace_dir=repo)
     effective_repo = github_repo or gitlab_project or str(repo)
+    from openremedy.telemetry.sinks import EventSinkConfig, dispatch_events_to_sinks
+
+    eff_sinks = list(policy_cfg.sinks)
+    if event_sink_url:
+        eff_sinks.append(
+            EventSinkConfig(
+                type=event_sink_preset,
+                url=event_sink_url,
+                token_env="OPENREMEDY_EVENT_SINK_TOKEN",
+                hmac_secret_env="OPENREMEDY_EVENT_SINK_HMAC_SECRET",
+                format=event_format,
+            )
+        )
+    if ndjson_sink is not None:
+        eff_sinks.append(EventSinkConfig(type="ndjson_file", path=str(ndjson_sink), format=event_format))
+    if eff_sinks:
+        delivered = dispatch_events_to_sinks(outcomes, repo_url=effective_repo, sinks=eff_sinks)
+        console.print(f"[cyan]Streamed remediation events to {len(delivered)} enterprise sink(s): {delivered}[/cyan]")
     owner = ownership_resolver.resolve(repo_url=effective_repo) if ownership_resolver else None
     dispatch_notifications(
         outcomes,

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from openremedy.core.models import ImpactRisk, Severity
 from openremedy.core.policy import DEFAULT_FORBIDDEN_FILES, PolicyConfig
 from openremedy.core.sla import SlaPolicy
+from openremedy.telemetry.sinks import EventSinkConfig
 
 _SEMVER_RE = re.compile(r"^[v^~>=<\s]*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
@@ -68,6 +69,7 @@ class OpenRemedyConfig(BaseModel):
     rollup_max_packages: int = 15
     dedup_root_cause: bool = False
     runtime_context: str | None = None
+    sinks: list[EventSinkConfig] = Field(default_factory=list)
 
     def should_draft_for_impact(self, risk: ImpactRisk) -> bool:
         """Return True when a PR's blast radius risk meets or exceeds `auto_draft_min_risk`."""
