@@ -182,11 +182,17 @@ def plan(
         help="Batch eligible non-critical, non-major package upgrades per manifest into 1 Rollup PR",
     ),
     rollup_max_packages: int = typer.Option(15, "--rollup-max-packages", help="Max packages per Rollup PR"),
+    runtime_context: Path | None = typer.Option(
+        None,
+        "--runtime-context",
+        help="Runtime SBOM (CycloneDX), eBPF/Tetragon snapshot, or runtime exposure YAML/JSON",
+    ),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
     from openremedy.core.root_cause import analyze_root_causes
+    from openremedy.core.runtime_exposure import RuntimeExposureEnricher
     from openremedy.core.sla import apply_waiver_filter, load_waivers_file
 
     findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
@@ -196,6 +202,14 @@ def plan(
             workspace_dir=repo,
             govulncheck_report=govulncheck,
         ).findings
+    rt_path = runtime_context
+    if rt_path is not None and rt_path.exists():
+        rt_res = RuntimeExposureEnricher().enrich(
+            findings,
+            workspace_dir=repo,
+            runtime_context_path=rt_path,
+        )
+        findings = rt_res.findings
     vex_res = apply_vex_filter(findings, _load_vex_files(vex))
     active_findings = vex_res.active_findings
     waived_count = 0
@@ -329,9 +343,15 @@ def remediate(
         help="Batch eligible non-critical, non-major package upgrades per manifest into 1 Rollup PR",
     ),
     rollup_max_packages: int = typer.Option(15, "--rollup-max-packages", help="Max packages per Rollup PR"),
+    runtime_context: Path | None = typer.Option(
+        None,
+        "--runtime-context",
+        help="Runtime SBOM (CycloneDX), eBPF/Tetragon snapshot, or runtime exposure YAML/JSON",
+    ),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
+    from openremedy.core.runtime_exposure import RuntimeExposureEnricher
     from openremedy.core.sla import apply_waiver_filter, load_waivers_file
 
     policy_cfg = load_config(config_file, workspace_dir=repo)
@@ -367,6 +387,18 @@ def remediate(
             workspace_dir=repo,
             govulncheck_report=govulncheck,
         ).findings
+    rt_path = runtime_context or (repo / policy_cfg.runtime_context if policy_cfg.runtime_context else None)
+    if rt_path is not None and rt_path.exists():
+        rt_res = RuntimeExposureEnricher().enrich(
+            findings,
+            workspace_dir=repo,
+            runtime_context_path=rt_path,
+        )
+        findings = rt_res.findings
+        console.print(
+            f"[cyan]Runtime Exposure Enrichment: {rt_res.runtime_exposed_count} exposed, "
+            f"{rt_res.runtime_loaded_count} runtime-loaded, {rt_res.runtime_unloaded_count} unloaded.[/cyan]"
+        )
 
     fix_memory = FixMemoryStore(memory_file) if memory_file else None
     fixers = {
