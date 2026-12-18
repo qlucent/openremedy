@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from openremedy.core.models import Finding, Severity
 from openremedy.core.orchestrator import OrchestratorConfig, RemediationOrchestrator
+from openremedy.core.reachability import StaticReachabilityAnalyzer
 from openremedy.ecosystems.detector import detect_ecosystem
 from openremedy.plugins.base import FixerPlugin, SandboxPlugin
 from openremedy.plugins.sandboxes.local import apply_edits
@@ -36,6 +37,8 @@ class LiveBenchmarkTarget(BaseModel):
     subpath: str = ""
     max_prs: int = 5
     local_path: str | None = None
+    image_ref: str | None = None
+    analyze_reachability: bool = False
     description: str = ""
 
 
@@ -108,12 +111,46 @@ def default_scanner_runner(scanner_name: str, scan_dir: Path, report_dir: Path) 
             return CheckovScanner().ingest(out_file)
         return []
 
+    if name == "trivy_config":
+        if not shutil.which("trivy"):
+            return []
+        out_file = report_dir / "trivy-config.json"
+        subprocess.run(
+            ["trivy", "config", "--format", "json", "-o", str(out_file), str(scan_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return TrivyScanner().ingest(out_file) if out_file.exists() else []
+
+    if name == "trivy_image":
+        if not shutil.which("trivy"):
+            return []
+        image_ref = str(scan_dir)
+        out_file = report_dir / "trivy-image.json"
+        subprocess.run(
+            ["trivy", "image", "--format", "json", "-o", str(out_file), image_ref],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return TrivyScanner().ingest(out_file) if out_file.exists() else []
+
     if name == "semgrep":
         if not shutil.which("semgrep"):
             return []
         out_file = report_dir / "semgrep.json"
         subprocess.run(
-            ["semgrep", "--config", "auto", "--json", "--output", str(out_file), str(scan_dir)],
+            [
+                "semgrep",
+                "--config",
+                "p/owasp-top-ten",
+                "--json",
+                "--quiet",
+                "--output",
+                str(out_file),
+                str(scan_dir),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -198,7 +235,30 @@ class LiveBenchmarkRunner:
 
             pre_findings: list[Finding] = []
             for scanner in target.scanners:
-                pre_findings.extend(self.scanner_runner(scanner, scan_dir, tmp_path / "pre"))
+                if scanner.lower() == "trivy_image" and target.image_ref:
+                    pre_findings.extend(self.scanner_runner(scanner, Path(target.image_ref), tmp_path / "pre"))
+                else:
+                    pre_findings.extend(self.scanner_runner(scanner, scan_dir, tmp_path / "pre"))
+
+            if target.analyze_reachability:
+                govuln_out: Path | None = None
+                if (scan_dir / "go.mod").exists() and shutil.which("govulncheck"):
+                    govuln_file = tmp_path / "govulncheck.json"
+                    gv = subprocess.run(
+                        ["govulncheck", "-json", "./..."],
+                        cwd=scan_dir,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if gv.stdout.strip():
+                        govuln_file.write_text(gv.stdout, encoding="utf-8")
+                        govuln_out = govuln_file
+                pre_findings = StaticReachabilityAnalyzer().analyze(
+                    pre_findings,
+                    workspace_dir=scan_dir,
+                    govulncheck_report=govuln_out,
+                ).findings
 
             pre_filtered = [f for f in pre_findings if f.severity.rank >= self.min_severity.rank]
 

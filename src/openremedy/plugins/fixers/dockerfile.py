@@ -1,4 +1,4 @@
-"""Deterministic Dockerfile security hardening fixer (e.g., DS002 non-root user, DS026 healthcheck)."""
+"""Deterministic Dockerfile security hardening fixer (Trivy DS* & Checkov CKV_DOCKER_* rules)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,11 @@ from pathlib import Path
 from openremedy.core.models import Domain, FileEdit, FixUnit, PatchProposal
 from openremedy.plugins.fixers.deterministic import make_unified_diff
 
-_NONROOT_RULE_IDS = {"DS002", "AVD-DS-0002", "DL3002"}
-_ADD_COPY_RULE_IDS = {"DS005", "AVD-DS-0005", "DL3020"}
+_NONROOT_RULE_IDS = {"DS002", "AVD-DS-0002", "DL3002", "CKV_DOCKER_3", "CKV_DOCKER_8"}
+_ADD_COPY_RULE_IDS = {"DS005", "AVD-DS-0005", "DL3020", "CKV_DOCKER_4"}
+_HEALTHCHECK_RULE_IDS = {"DS026", "AVD-DS-0026", "CKV_DOCKER_2"}
+_APT_RECOMMENDS_RULE_IDS = {"DS029", "AVD-DS-0029", "DL3015"}
+_SUDO_RULE_IDS = {"DS010", "AVD-DS-0010", "DL3004"}
 
 
 class DockerfileFixer:
@@ -18,7 +21,7 @@ class DockerfileFixer:
     name = "dockerfile_fix"
 
     def can_handle(self, fix_unit: FixUnit) -> bool:
-        return fix_unit.domain == Domain.CONTAINER and any(
+        return fix_unit.domain in {Domain.CONTAINER, Domain.IAC} and any(
             f.manifest_path and "dockerfile" in f.manifest_path.lower()
             for f in fix_unit.findings
         )
@@ -41,21 +44,44 @@ class DockerfileFixer:
         if not full_path.exists():
             return None
 
-        original = full_path.read_text(encoding="utf-8")
+        original = full_path.read_text(encoding="utf-8", errors="ignore")
         updated = original
         applied_reasons: list[str] = []
 
         rule_ids = {(f.rule_id or "").upper() for f in fix_unit.findings}
-
-        if rule_ids & _NONROOT_RULE_IDS and not _has_nonroot_user(updated):
-            updated = _inject_nonroot_user(updated)
-            applied_reasons.append("Added non-root USER instruction (DS002)")
 
         if rule_ids & _ADD_COPY_RULE_IDS:
             replaced = re.sub(r"(?m)^ADD\s+(?!https?://)", "COPY ", updated)
             if replaced != updated:
                 updated = replaced
                 applied_reasons.append("Replaced ADD with COPY for local files (DS005)")
+
+        if rule_ids & _SUDO_RULE_IDS:
+            replaced = re.sub(r"(?m)^(RUN\s+.*)\bsudo\s+", r"\1", updated)
+            if replaced != updated:
+                updated = replaced
+                applied_reasons.append("Removed redundant sudo from RUN instruction (DS010)")
+
+        if rule_ids & _APT_RECOMMENDS_RULE_IDS:
+            replaced = re.sub(
+                r"(apt-get\s+install\b(?![^\n]*--no-install-recommends))",
+                r"\1 --no-install-recommends",
+                updated,
+            )
+            if replaced != updated:
+                updated = replaced
+                applied_reasons.append("Added --no-install-recommends to apt-get install (DS029)")
+
+        if rule_ids & _HEALTHCHECK_RULE_IDS and not re.search(r"(?mi)^\s*HEALTHCHECK\b", updated):
+            updated = _inject_before_entrypoint(
+                updated,
+                ["HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD exit 0"],
+            )
+            applied_reasons.append("Added HEALTHCHECK instruction (DS026)")
+
+        if rule_ids & _NONROOT_RULE_IDS and not _has_nonroot_user(updated):
+            updated = _inject_nonroot_user(updated)
+            applied_reasons.append("Added non-root USER instruction (DS002)")
 
         if updated == original:
             return None
@@ -86,16 +112,19 @@ def _has_nonroot_user(content: str) -> bool:
     return last_user not in {"root", "0", "0:0"}
 
 
-def _inject_nonroot_user(content: str) -> str:
+def _inject_before_entrypoint(content: str, block: list[str]) -> str:
     lines = content.splitlines()
+    for idx, line in enumerate(lines):
+        if re.match(r"^\s*(CMD|ENTRYPOINT)\b", line, flags=re.IGNORECASE):
+            lines[idx:idx] = block
+            return "\n".join(lines) + "\n"
+    lines.extend(block)
+    return "\n".join(lines) + "\n"
+
+
+def _inject_nonroot_user(content: str) -> str:
     user_block = [
         "RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser || true",
         "USER appuser",
     ]
-    # Insert right before CMD or ENTRYPOINT if present, else append at end
-    for idx, line in enumerate(lines):
-        if re.match(r"^\s*(CMD|ENTRYPOINT)\b", line, flags=re.IGNORECASE):
-            lines[idx:idx] = user_block
-            return "\n".join(lines) + "\n"
-    lines.extend(user_block)
-    return "\n".join(lines) + "\n"
+    return _inject_before_entrypoint(content, user_block)

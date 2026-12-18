@@ -52,6 +52,8 @@ def select_strategy(domain: Domain, findings: list[Finding]) -> FixStrategy:
         return FixStrategy.LLM_AGENT
 
     if domain == Domain.IAC:
+        if any(f.manifest_path and "dockerfile" in f.manifest_path.lower() for f in findings):
+            return FixStrategy.DOCKERFILE_FIX
         return FixStrategy.IAC_FIX
 
     return FixStrategy.SUGGEST_ONLY
