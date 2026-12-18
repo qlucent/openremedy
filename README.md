@@ -360,6 +360,17 @@ Single-shot patching evaluated with `PatchPolicyGuard` + `PoCVerifier` (exploit 
 
 ---
 
+## Live Public End-to-End Integration
+
+A dedicated public playground repository — **[qlucent/openremedy-demo-app](https://github.com/qlucent/openremedy-demo-app)** — validates the entire live pipeline on GitHub Actions with zero mocked scanners:
+
+- **Real Multi-Scanner Execution:** Runs live **Trivy**, **Checkov**, **Semgrep**, and **CodeQL** against vulnerable Python (`requirements.txt`, `app/loader.py`), Node.js (`web/package.json` + `package-lock.json`), `Dockerfile`, Terraform (`infra/main.tf`), and Kubernetes (`k8s/deployment.yaml`) assets.
+- **Verified Live PR Creation & Idempotency:** Opens isolated, policy-checked Pull Requests (`#1`–`#8` across Terraform, Kubernetes, Node `lodash`, Python `urllib3`, Dockerfile, and Semgrep autofix) respecting auto-loaded `openremedy.yaml` (`max_prs_per_run: 8`) and updates existing PRs idempotently on re-runs.
+- **Live Ownership & Notifications:** Resolves team ownership from Backstage `catalog-info.yaml` and dispatches live Jira issue payloads (`DEMO-1`..`DEMO-8`) plus a Slack Block Kit summary (`#openremedy-demo`).
+- **Closed-Loop Feedback & OpenVEX:** Verified live with `openremedy watch-prs` and `openremedy sync-feedback --vex-out` — merging PR `#1` promoted the diff into `FixMemoryStore`, while closing PR `#3` with a dismissal comment emitted an **OpenVEX v0.2.0** `not_affected` statement for `CVE-2021-23337`.
+
+---
+
 ## CLI Reference
 
 | Command | Purpose |

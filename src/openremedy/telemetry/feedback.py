@@ -24,6 +24,16 @@ _GITLAB_MR_RE = re.compile(r"^(https?://[^/]+)/(.+?)/-/merge_requests/(\d+)")
 _CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 
 
+def _normalize_unified_diff(diff: str) -> str:
+    """Strip git-specific metadata lines (`diff --git`, `index`, mode) for accurate diff comparison."""
+    lines = [
+        line
+        for line in diff.strip().splitlines()
+        if not line.startswith(("diff --git ", "index ", "new file mode ", "deleted file mode ", "old mode ", "new mode "))
+    ]
+    return "\n".join(lines).strip()
+
+
 @dataclass(slots=True)
 class FeedbackSyncSummary:
     checked: int = 0
@@ -71,7 +81,7 @@ def sync_pr_feedback(
 
         outcome: str | None = None
         if merged:
-            if final_diff and final_diff.strip() != rec.candidate_diff.strip():
+            if final_diff and _normalize_unified_diff(final_diff) != _normalize_unified_diff(rec.candidate_diff):
                 outcome = "merged_with_edits"
                 summary.merged_with_edits += 1
             else:

@@ -143,3 +143,11 @@ def test_grouper_summary_uses_highest_fixed_version() -> None:
     )
     assert len(units) == 1
     assert "Upgrade lodash to 4.17.21" in units[0].summary
+
+
+def test_normalize_unified_diff_ignores_git_header_lines() -> None:
+    from openremedy.telemetry.feedback import _normalize_unified_diff
+
+    candidate = "--- a/infra/main.tf\n+++ b/infra/main.tf\n@@ -1 +1 @@\n-old\n+new\n"
+    gh_diff = "diff --git a/infra/main.tf b/infra/main.tf\nindex 1111111..2222222 100644\n" + candidate
+    assert _normalize_unified_diff(gh_diff) == _normalize_unified_diff(candidate)
