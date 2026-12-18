@@ -105,6 +105,17 @@ class JobStore:
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id TEXT PRIMARY KEY,
+                    actor TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL DEFAULT '',
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             existing_cols = {
@@ -478,6 +489,56 @@ class JobStore:
             )
             return cur.rowcount > 0
 
+    def record_audit_event(
+        self,
+        *,
+        actor: str,
+        role: str,
+        action: str,
+        resource_type: str,
+        resource_id: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ev_id = f"AUD-{uuid.uuid4().hex[:12].upper()}"
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_events (id, actor, role, action, resource_type, resource_id, details_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ev_id, actor, role, action, resource_type, resource_id, json.dumps(details or {}), now),
+            )
+        return {
+            "id": ev_id,
+            "actor": actor,
+            "role": role,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "details": details or {},
+            "created_at": now,
+        }
+
+    def list_audit_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_events ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "actor": r["actor"],
+                "role": r["role"],
+                "action": r["action"],
+                "resource_type": r["resource_type"],
+                "resource_id": r["resource_id"],
+                "details": _load_json_field(r["details_json"], {}),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
@@ -696,6 +757,20 @@ class PostgresJobStore:
                         ticket_id TEXT NOT NULL DEFAULT '',
                         expires_at TEXT NOT NULL,
                         status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit_events (
+                        id TEXT PRIMARY KEY,
+                        actor TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        resource_type TEXT NOT NULL,
+                        resource_id TEXT NOT NULL DEFAULT '',
+                        details_json TEXT NOT NULL DEFAULT '{}',
                         created_at TEXT NOT NULL
                     );
                     """
@@ -1090,6 +1165,57 @@ class PostgresJobStore:
                 ok = cur.rowcount > 0
             conn.commit()
             return ok
+
+    def record_audit_event(
+        self,
+        *,
+        actor: str,
+        role: str,
+        action: str,
+        resource_type: str,
+        resource_id: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ev_id = f"AUD-{uuid.uuid4().hex[:12].upper()}"
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO audit_events (id, actor, role, action, resource_type, resource_id, details_json, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (ev_id, actor, role, action, resource_type, resource_id, json.dumps(details or {}), now),
+                )
+            conn.commit()
+        return {
+            "id": ev_id,
+            "actor": actor,
+            "role": role,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "details": details or {},
+            "created_at": now,
+        }
+
+    def list_audit_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM audit_events ORDER BY created_at DESC LIMIT %s", (limit,))
+            rows = cur.fetchall()
+        return [
+            {
+                "id": r["id"],
+                "actor": r["actor"],
+                "role": r["role"],
+                "action": r["action"],
+                "resource_type": r["resource_type"],
+                "resource_id": r["resource_id"],
+                "details": _load_json_field(r["details_json"], {}),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
 
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:

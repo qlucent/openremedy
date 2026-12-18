@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from openremedy import __version__
 from openremedy.core.campaigns import CampaignController, CampaignSpec
 from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
+from openremedy.server.auth import EnterpriseAuthGuard, Role
 from openremedy.server.store import create_job_store
 from openremedy.server.ui import render_dashboard_html
 
@@ -59,19 +60,22 @@ def create_app(
     github_webhook_secret: str | None = None,
     gitlab_webhook_token: str | None = None,
     api_token: str | None = None,
+    trust_proxy_headers: bool | None = None,
+    require_auth: bool | None = None,
+    admin_groups: set[str] | None = None,
+    operator_groups: set[str] | None = None,
     max_open_prs_per_repo: int = 3,
 ) -> FastAPI:
     store = create_job_store(db_path=db_path, database_url=database_url)
     gh_secret = github_webhook_secret if github_webhook_secret is not None else os.getenv("OPENREMEDY_GITHUB_WEBHOOK_SECRET")
     gl_token = gitlab_webhook_token if gitlab_webhook_token is not None else os.getenv("OPENREMEDY_GITLAB_WEBHOOK_TOKEN")
-    expected_api_token = api_token if api_token is not None else os.getenv("OPENREMEDY_API_TOKEN")
-
-    def _require_api_auth(authorization: str) -> None:
-        if not expected_api_token:
-            return
-        supplied = authorization.removeprefix("Bearer ").strip()
-        if not hmac.compare_digest(expected_api_token, supplied):
-            raise HTTPException(status_code=401, detail="Invalid or missing Bearer API token")
+    auth_guard = EnterpriseAuthGuard(
+        api_token=api_token,
+        trust_proxy_headers=trust_proxy_headers,
+        require_auth=require_auth,
+        admin_groups=admin_groups,
+        operator_groups=operator_groups,
+    )
 
     app = FastAPI(title="OpenRemedy Control Plane", version=__version__)
     app.state.store = store
@@ -79,6 +83,11 @@ def create_app(
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @app.get("/api/v1/audit")
+    def list_audit_events(request: Request, limit: int = 100) -> list[dict[str, Any]]:
+        auth_guard.authenticate(request, Role.VIEWER)
+        return store.list_audit_events(limit=limit)
 
     @app.get("/ui", response_class=HTMLResponse)
     def dashboard_ui() -> HTMLResponse:
@@ -105,9 +114,9 @@ def create_app(
     @app.post("/api/v1/waivers", status_code=201)
     def create_waiver(
         req: CreateWaiverRequest,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         rec = WaiverRecord(
             cve_or_rule_id=req.cve_or_rule_id,
             repo_url=req.repo_url,
@@ -117,7 +126,16 @@ def create_app(
             ticket_id=req.ticket_id,
             expires_at=req.expires_at,
         )
-        return store.create_waiver(rec)
+        saved = store.create_waiver(rec)
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="waiver.created",
+            resource_type="waiver",
+            resource_id=saved["id"],
+            details={"cve_or_rule_id": req.cve_or_rule_id, "expires_at": req.expires_at},
+        )
+        return saved
 
     @app.get("/api/v1/waivers")
     def list_waivers(limit: int = 200) -> list[dict[str, Any]]:
@@ -126,11 +144,18 @@ def create_app(
     @app.post("/api/v1/waivers/{waiver_id}/revoke")
     def revoke_waiver(
         waiver_id: str,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.ADMIN)
         if not store.revoke_waiver(waiver_id):
             raise HTTPException(status_code=404, detail="Waiver not found")
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="waiver.revoked",
+            resource_type="waiver",
+            resource_id=waiver_id,
+        )
         return store.get_waiver(waiver_id) or {"id": waiver_id, "status": "revoked"}
 
     @app.get("/api/v1/sla/summary")
@@ -142,13 +167,22 @@ def create_app(
     @app.post("/api/v1/campaigns", status_code=201)
     def create_campaign(
         spec: CampaignSpec,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         try:
-            return CampaignController(store).create_campaign(spec)
+            camp = CampaignController(store).create_campaign(spec)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.created",
+            resource_type="campaign",
+            resource_id=camp["id"],
+            details={"name": spec.name, "repos": len(spec.repos)},
+        )
+        return camp
 
     @app.get("/api/v1/campaigns")
     def list_campaigns(limit: int = 50) -> list[dict[str, Any]]:
@@ -168,10 +202,10 @@ def create_app(
     @app.post("/api/v1/campaigns/{campaign_id}/advance")
     def advance_campaign_wave(
         campaign_id: str,
+        request: Request,
         req: CampaignActionRequest | None = None,
-        authorization: str = Header(default="", alias="Authorization"),
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         body = req or CampaignActionRequest()
         try:
             res = CampaignController(store).advance_wave(
@@ -183,44 +217,78 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         if res.blocked_reason:
             raise HTTPException(status_code=409, detail=res.blocked_reason)
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.wave_advanced",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"wave": res.wave, "launched": len(res.launched_repos)},
+        )
         return res.model_dump()
 
     @app.post("/api/v1/campaigns/{campaign_id}/pause")
     def pause_campaign(
         campaign_id: str,
+        request: Request,
         req: CampaignActionRequest | None = None,
-        authorization: str = Header(default="", alias="Authorization"),
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         reason = (req.reason if req and req.reason else "Paused via API")
         try:
-            return CampaignController(store).pause_campaign(campaign_id, reason=reason)
+            camp = CampaignController(store).pause_campaign(campaign_id, reason=reason)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.paused",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"reason": reason},
+        )
+        return camp
 
     @app.post("/api/v1/campaigns/{campaign_id}/resume")
     def resume_campaign(
         campaign_id: str,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         try:
-            return CampaignController(store).resume_campaign(campaign_id)
+            camp = CampaignController(store).resume_campaign(campaign_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.resumed",
+            resource_type="campaign",
+            resource_id=campaign_id,
+        )
+        return camp
 
     @app.post("/api/v1/campaigns/{campaign_id}/abort")
     def abort_campaign(
         campaign_id: str,
+        request: Request,
         req: CampaignActionRequest | None = None,
-        authorization: str = Header(default="", alias="Authorization"),
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.ADMIN)
         reason = (req.reason if req and req.reason else "Aborted via API")
         try:
-            return CampaignController(store).abort_campaign(campaign_id, reason=reason)
+            camp = CampaignController(store).abort_campaign(campaign_id, reason=reason)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.aborted",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"reason": reason},
+        )
+        return camp
 
     @app.get("/api/v1/prs")
     def list_prs(limit: int = 50) -> list[dict[str, Any]]:
@@ -229,9 +297,9 @@ def create_app(
     @app.post("/api/v1/prs", status_code=201)
     def record_pr(
         req: RecordPRRequest,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         store.record_open_pr(
             pr_url=req.pr_url,
             repo_url=req.repo_url,
@@ -242,6 +310,14 @@ def create_app(
             draft=req.draft,
             impact=req.impact,
             patch_diff=req.patch_diff,
+        )
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="pr.recorded",
+            resource_type="pull_request",
+            resource_id=req.fix_unit_id,
+            details={"pr_url": req.pr_url, "repo_url": req.repo_url},
         )
         return {"recorded": True, "pr_url": req.pr_url, "fix_unit_id": req.fix_unit_id}
 
@@ -255,21 +331,30 @@ def create_app(
     @app.post("/api/v1/jobs", status_code=202)
     def enqueue_job(
         req: EnqueueJobRequest,
-        authorization: str = Header(default="", alias="Authorization"),
+        request: Request,
     ) -> dict[str, Any]:
-        _require_api_auth(authorization)
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
         open_prs = store.count_open_prs(req.repo_url)
         if open_prs >= max_open_prs_per_repo:
             raise HTTPException(
                 status_code=429,
                 detail=f"Repository {req.repo_url} already has {open_prs} open remediation PR(s) (cap={max_open_prs_per_repo}).",
             )
-        return store.enqueue_job(
+        job = store.enqueue_job(
             repo_url=req.repo_url,
             source=req.source,
             findings_count=req.findings_count,
             payload=req.payload,
         )
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="job.enqueued",
+            resource_type="job",
+            resource_id=job["id"],
+            details={"repo_url": req.repo_url, "source": req.source},
+        )
+        return job
 
     @app.get("/api/v1/jobs")
     def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
