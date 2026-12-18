@@ -413,7 +413,8 @@ Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-containe
 | `openremedy detect --repo <path>` | Auto-detect language ecosystem and build/test/lockfile profile |
 | `openremedy plan --trivy ... [--vex ...] [--analyze-reachability]` | Preview deduplicated, reachability-weighted, VEX-filtered `FixUnit` plan |
 | `openremedy remediate --repo <path> ... [--verify-poc] [--jira-url ...] [--slack-webhook ...]` | Run ingest → reachability → ownership → fix → verify/PoC → attest → PR + Jira/Slack notifications |
-| `openremedy serve --host 0.0.0.0 --port 8080` | Start FastAPI control plane (`/healthz`, `/metrics`, `/api/v1/jobs`, webhooks) |
+| `openremedy serve --host 0.0.0.0 --port 8080` | Start FastAPI control plane (`/ui`, `/healthz`, `/metrics`, `/api/v1/jobs`, `/api/v1/campaigns`, webhooks) |
+| `openremedy campaign {create\|list\|status\|advance\|pause\|resume\|abort}` | Orchestrate fleet-scale remediation campaigns (canary Wave 0 gate, phased waves, failure-rate circuit breaker, org CVE burn-down) |
 | `openremedy worker --db openremedy.db [--once]` | Run background worker claiming queued jobs with ownership & Jira/Slack dispatch |
 | `openremedy watch-prs --trajectory-file runs.jsonl [--auto-rebase] [--self-heal]` | Inspect remote GitHub/GHE & GitLab CI checks, safely rebase stale branches, and export self-heal feedback |
 | `openremedy sync-feedback [--vex-out rejected.openvex.json]` | Sync PR/MR merge outcomes & edits into telemetry, Fix-Memory, and OpenVEX v0.2.0 |

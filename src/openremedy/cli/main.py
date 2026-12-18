@@ -52,6 +52,12 @@ memory_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(memory_app, name="memory")
+campaign_app = typer.Typer(
+    name="campaign",
+    help="Orchestrate fleet-scale remediation campaigns (canary waves, circuit breakers, org CVE burn-down).",
+    no_args_is_help=True,
+)
+app.add_typer(campaign_app, name="campaign")
 console = Console()
 
 
@@ -876,6 +882,233 @@ def memory_search(
         console.print("[yellow]No matching reference fixes found in Fix-Memory.[/yellow]")
         return
     console.print(FixMemoryStore.format_for_prompt(matches))
+
+
+@campaign_app.command("create")
+def campaign_create(
+    manifest: Path | None = typer.Option(None, "--manifest", help="YAML or JSON fleet campaign manifest"),
+    name: str | None = typer.Option(None, "--name", help="Campaign name (when creating without manifest)"),
+    repo: list[str] = typer.Option([], "--repo", help="Target repository URL(s) (repeatable)"),
+    cve: list[str] = typer.Option([], "--cve", help="Target CVE / scanner rule ID(s) (repeatable)"),
+    domain: list[str] = typer.Option([], "--domain", help="Target domain(s): package, container, code, iac"),
+    canary_count: int = typer.Option(1, "--canary-count", help="Number of Wave 0 canary repos"),
+    wave_size: int = typer.Option(5, "--wave-size", help="Max repos per rollout wave"),
+    max_failure_rate: float = typer.Option(0.25, "--max-failure-rate", help="Auto-pause circuit breaker threshold (0.0-1.0)"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite database path"),
+    database_url: str | None = typer.Option(None, "--database-url", help="PostgreSQL DSN (overrides --db)"),
+) -> None:
+    """Create a fleet-scale remediation campaign with Canary (Wave 0) and phased rollout waves."""
+    from openremedy.core.campaigns import (
+        CampaignController,
+        CampaignRolloutPolicy,
+        CampaignSpec,
+        CampaignTargetSpec,
+        load_campaign_manifest,
+    )
+    from openremedy.server.store import create_job_store
+
+    if manifest is not None:
+        spec = load_campaign_manifest(manifest)
+    else:
+        if not name or not repo:
+            console.print("[red]Provide --manifest <fleet.yaml> OR both --name and at least one --repo.[/red]")
+            raise typer.Exit(code=2)
+        spec = CampaignSpec(
+            name=name,
+            target_cves=list(cve),
+            target_domains=list(domain),
+            rollout=CampaignRolloutPolicy(
+                canary_count=canary_count,
+                wave_size=wave_size,
+                max_failure_rate=max_failure_rate,
+            ),
+            repos=[CampaignTargetSpec(repo_url=r) for r in repo],
+        )
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    camp = CampaignController(store).create_campaign(spec)
+    p = camp["progress"]
+    console.print(
+        f"[green]Created Fleet Campaign[/green] [bold]{camp['id']}[/bold] — {camp['name']} "
+        f"({p['total_repos']} repos across {p['total_waves']} wave(s), {p['canary_repos']} canary)"
+    )
+
+
+@campaign_app.command("list")
+def campaign_list(
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """List all fleet remediation campaigns and live org-wide burn-down metrics."""
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    campaigns = store.list_campaigns(limit=50)
+    table = Table(title=f"OpenRemedy Fleet Campaigns ({len(campaigns)})")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Name")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Waves", justify="right", no_wrap=True)
+    table.add_column("Burn-Down", justify="right", no_wrap=True)
+    table.add_column("Repos (Merged/PR/Tot)", justify="right", no_wrap=True)
+    for c in campaigns:
+        p = c["progress"]
+        table.add_row(
+            c["id"],
+            c["name"],
+            str(c["status"]).upper(),
+            f"{c['current_wave']}/{max(p['total_waves'] - 1, 0)}",
+            f"{p['burndown_pct']}%",
+            f"{p['merged_repos']}/{p['pr_opened_repos']}/{p['total_repos']}",
+        )
+    console.print(table)
+
+
+@campaign_app.command("status")
+def campaign_status(
+    campaign_id: str = typer.Argument(..., help="Campaign ID (e.g. CMP-...)"),
+    sync: bool = typer.Option(True, "--sync/--no-sync", help="Reconcile target states with tracked PRs & jobs"),
+    markdown_out: Path | None = typer.Option(None, "--markdown-out", help="Write executive Markdown burn-down report"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Show detailed wave status, canary health, circuit breaker, and repo progress for a campaign."""
+    from openremedy.core.campaigns import CampaignController
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    ctrl = CampaignController(store)
+    try:
+        camp = ctrl.sync_campaign(campaign_id) if sync else store.get_campaign(campaign_id)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    if camp is None:
+        console.print(f"[red]Campaign not found: {campaign_id}[/red]")
+        raise typer.Exit(code=1)
+
+    p = camp["progress"]
+    console.print(
+        f"[bold]{camp['name']}[/bold] ([cyan]{camp['id']}[/cyan]) | "
+        f"Status: [bold]{camp['status'].upper()}[/bold] | "
+        f"Burn-Down: [green]{p['burndown_pct']}%[/green] | "
+        f"Failure Rate: {round(p['failure_rate'] * 100.0, 1)}% (limit {round(p['max_failure_rate'] * 100.0, 1)}%)"
+    )
+    if camp.get("pause_reason"):
+        console.print(f"[yellow]Pause Reason:[/yellow] {camp['pause_reason']}")
+
+    table = Table(title="Wave Rollout Targets")
+    table.add_column("Wave", no_wrap=True)
+    table.add_column("Repository")
+    table.add_column("Owner")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Findings", justify="right", no_wrap=True)
+    table.add_column("PR / Job")
+    for t in camp.get("targets", []):
+        w_lbl = "Canary (0)" if t["wave"] == 0 else f"Wave {t['wave']}"
+        table.add_row(
+            w_lbl,
+            t["repo_url"],
+            t.get("owner") or "-",
+            str(t["status"]),
+            f"{t.get('findings_remediated', 0)}/{t.get('findings_initial', 0)}",
+            t.get("pr_url") or t.get("job_id") or "-",
+        )
+    console.print(table)
+
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(ctrl.render_campaign_markdown(campaign_id), encoding="utf-8")
+        console.print(f"[green]Wrote campaign burn-down report to {markdown_out}[/green]")
+
+
+@campaign_app.command("advance")
+def campaign_advance(
+    campaign_id: str = typer.Argument(..., help="Campaign ID (e.g. CMP-...)"),
+    force: bool = typer.Option(False, "--force", help="Bypass canary gate / circuit breaker check"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Launch the next pending rollout wave (enforces Canary Gate & Circuit Breaker)."""
+    from openremedy.core.campaigns import CampaignController
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    try:
+        res = CampaignController(store).advance_wave(campaign_id, force=force)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if res.blocked_reason:
+        console.print(f"[red]Wave advance blocked:[/red] {res.blocked_reason}")
+        raise typer.Exit(code=1)
+
+    wave_label = "Canary (Wave 0)" if res.wave == 0 else f"Wave {res.wave}"
+    console.print(
+        f"[green]Launched {wave_label}[/green] for [bold]{campaign_id}[/bold]: "
+        f"{len(res.launched_repos)} repo job(s) queued"
+        + (f", {len(res.skipped_rate_limited)} rate-limited" if res.skipped_rate_limited else "")
+    )
+
+
+@campaign_app.command("pause")
+def campaign_pause(
+    campaign_id: str = typer.Argument(...),
+    reason: str = typer.Option("Paused by operator", "--reason"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Pause an active fleet campaign."""
+    from openremedy.core.campaigns import CampaignController
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    try:
+        camp = CampaignController(store).pause_campaign(campaign_id, reason=reason)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[yellow]Paused[/yellow] {camp['id']} — {camp['pause_reason']}")
+
+
+@campaign_app.command("resume")
+def campaign_resume(
+    campaign_id: str = typer.Argument(...),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Resume a paused fleet campaign."""
+    from openremedy.core.campaigns import CampaignController
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    try:
+        camp = CampaignController(store).resume_campaign(campaign_id)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Resumed[/green] {camp['id']} (status={camp['status']})")
+
+
+@campaign_app.command("abort")
+def campaign_abort(
+    campaign_id: str = typer.Argument(...),
+    reason: str = typer.Option("Aborted by operator", "--reason"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Permanently abort a fleet campaign."""
+    from openremedy.core.campaigns import CampaignController
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    try:
+        camp = CampaignController(store).abort_campaign(campaign_id, reason=reason)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[red]Aborted[/red] {camp['id']} — {camp['pause_reason']}")
 
 
 if __name__ == "__main__":

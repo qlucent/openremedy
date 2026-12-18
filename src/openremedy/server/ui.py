@@ -32,8 +32,12 @@ def render_dashboard_html(
     jobs: list[dict[str, Any]],
     prs: list[dict[str, Any]],
     max_open_prs_per_repo: int = 3,
+    campaigns: list[dict[str, Any]] | None = None,
 ) -> str:
     esc = html.escape
+    campaign_list = campaigns or []
+    campaign_cards_html = _render_campaign_cards(campaign_list, esc)
+    active_campaigns_count = sum(1 for c in campaign_list if str(c.get("status", "")).lower() == "active")
 
     risk_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     dom_counts = {"package": 0, "container": 0, "code": 0, "iac": 0}
@@ -237,6 +241,29 @@ def render_dashboard_html(
     .sb-footer {{
       margin-top: auto; padding: 0.85rem 1rem; border-top: 1px solid #222838;
       font-size: 0.72rem; color: #64748b; display: flex; justify-content: space-between;
+    }}
+    .camp-card {{
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      margin-bottom: 1.1rem; overflow: hidden;
+    }}
+    .camp-head {{
+      padding: 1rem 1.2rem; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;
+    }}
+    .camp-title {{ font-size: 1rem; font-weight: 700; color: var(--ink); }}
+    .camp-meta {{ font-size: 0.78rem; color: var(--muted); margin-top: 3px; }}
+    .camp-actions {{ display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }}
+    .camp-body {{ padding: 0.95rem 1.2rem; border-bottom: 1px solid var(--border); background: #fafbfd; }}
+    .camp-bar {{ height: 9px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin: 0.45rem 0 0.75rem; }}
+    .camp-fill {{ height: 100%; background: linear-gradient(90deg, #2563eb, #16a34a); border-radius: 99px; }}
+    .wave-strip {{ display: flex; gap: 0.5rem; flex-wrap: wrap; }}
+    .wave-pill {{
+      font-size: 0.74rem; padding: 0.28rem 0.65rem; border-radius: 7px;
+      border: 1px solid var(--border-strong); background: #fff; color: var(--ink-2);
+    }}
+    .camp-pause-banner {{
+      margin-top: 0.55rem; padding: 0.5rem 0.75rem; border-radius: 7px;
+      background: var(--amber-bg); color: var(--amber); font-size: 0.78rem; font-weight: 600;
     }}
     .sb-footer a {{ color: #94a3b8; text-decoration: none; }}
     .sb-footer a:hover {{ color: #fff; }}
@@ -547,6 +574,10 @@ def render_dashboard_html(
       <button class="nav-item" type="button" data-nav="jobs" onclick="showView('jobs')">
         <span class="nav-left"><span class="nav-dot"></span>Jobs &amp; Pipelines</span>
         <span class="nav-badge">{len(jobs)}</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="campaigns" onclick="showView('campaigns')">
+        <span class="nav-left"><span class="nav-dot"></span>Fleet Campaigns</span>
+        <span class="nav-badge {'good' if active_campaigns_count else ''}">{len(campaign_list)}</span>
       </button>
     </div>
 
@@ -859,7 +890,13 @@ def render_dashboard_html(
         </div>
       </section>
 
-      <!-- VIEW 4: POLICY & SAFETY GUARDRAILS -->
+      <!-- VIEW 4: FLEET REMEDIATION CAMPAIGNS -->
+      <section id="view-campaigns" class="view-section">
+        <div id="camp-toast" class="muted-txt" style="margin-bottom:0.75rem;font-weight:600;color:var(--blue);"></div>
+        {campaign_cards_html}
+      </section>
+
+      <!-- VIEW 5: POLICY & SAFETY GUARDRAILS -->
       <section id="view-guardrails" class="view-section">
         <div class="guard-grid">
           <div class="guard-card">
@@ -919,8 +956,39 @@ def render_dashboard_html(
       summary: ['Executive Summary', 'Evidence window: {esc(latest_ts)} · 4 security domains · Pre-PR Blast Radius active'],
       prs: ['Pull Requests & Blast Radius Explorer', 'Click any PR to inspect dependency conflicts, code call-sites, runtime warnings, blind spots & merge checklist'],
       jobs: ['Jobs & Remediation Pipelines', 'Asynchronous remediation runs queued via GitHub/GitLab webhooks, CI workflows, or API'],
+      campaigns: ['Fleet Remediation Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers, and org-wide CVE burn-down tracking'],
       guardrails: ['Safety Guardrails & Policy', 'Defense-in-depth controls enforced prior to opening any automated remediation pull request'],
     }};
+
+    async function campaignAction(campId, action) {{
+      const toast = document.getElementById('camp-toast');
+      if (toast) toast.textContent = 'Executing ' + action + ' on ' + campId + '...';
+      try {{
+        const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/' + action, {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{}}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          if (toast) {{
+            toast.style.color = '#b91c1c';
+            toast.textContent = 'Blocked (' + res.status + '): ' + (data.detail || 'Action rejected');
+          }}
+          return;
+        }}
+        if (toast) {{
+          toast.style.color = '#15803d';
+          toast.textContent = 'Success: ' + action + ' applied to ' + campId + '. Refreshing...';
+        }}
+        setTimeout(() => location.reload(), 650);
+      }} catch (err) {{
+        if (toast) {{
+          toast.style.color = '#b91c1c';
+          toast.textContent = 'Network error: ' + String(err);
+        }}
+      }}
+    }}
 
     function setActiveNav(navKey) {{
       document.querySelectorAll('.nav-item[data-nav]').forEach((el) => {{
@@ -1334,3 +1402,138 @@ def _render_activity_feed(prs: list[dict[str, Any]], jobs: list[dict[str, Any]],
             f"</div>"
         )
     return "\n".join(items) or "<div class='empty-row'>No activity recorded yet.</div>"
+
+
+def _render_campaign_cards(campaigns: list[dict[str, Any]], esc: Any) -> str:
+    if not campaigns:
+        return (
+            "<div class='panel-card'><div class='empty-row'>"
+            "No fleet remediation campaigns yet. Create one via "
+            "<code>openremedy campaign create --manifest examples/fleet-campaign.yaml</code> "
+            "or <code>POST /api/v1/campaigns</code>."
+            "</div></div>"
+        )
+
+    cards: list[str] = []
+    for c in campaigns:
+        cid = str(c["id"])
+        status = str(c.get("status") or "draft").lower()
+        p = c.get("progress") or {}
+        burndown = float(p.get("burndown_pct") or 0.0)
+        fail_pct = round(float(p.get("failure_rate") or 0.0) * 100.0, 1)
+        cap_pct = round(float(p.get("max_failure_rate") or 0.25) * 100.0, 1)
+        canary_ok = bool(p.get("canary_healthy", False))
+        status_cls = {
+            "active": "healthy",
+            "completed": "healthy",
+            "paused": "partial",
+            "aborted": "risk-critical",
+            "draft": "muted",
+        }.get(status, "muted")
+
+        chips = "".join(
+            f"<span class='mono code-chip' style='margin-right:4px;'>{esc(str(x))}</span>"
+            for x in ([*(c.get("target_cves") or []), *(c.get("target_domains") or [])])[:8]
+        )
+
+        wave_pills = "".join(
+            f"<div class='wave-pill'><strong>{esc(str(w['label']))}</strong> · "
+            f"{int(w['merged'])} merged · {int(w['pr_opened'])} open · "
+            f"{int(w['queued'])} queued · {int(w['pending'])} pending"
+            + (f" · <span style='color:var(--red);font-weight:700;'>{int(w['failed']) + int(w['rejected'])} failed</span>" if (int(w['failed']) + int(w['rejected'])) else "")
+            + "</div>"
+            for w in (p.get("waves") or [])
+        )
+
+        pause_html = (
+            f"<div class='camp-pause-banner'>&#9888; {esc(str(c['pause_reason']))}</div>"
+            if c.get("pause_reason")
+            else ""
+        )
+
+        # Action buttons (escaped campaign ID passed cleanly to JS)
+        btns: list[str] = []
+        if status in {"draft", "active"} and p.get("next_pending_wave") is not None:
+            btns.append(
+                f"<button class='btn btn-primary' type='button' "
+                f"onclick=\"campaignAction('{esc(cid)}','advance')\">Advance Wave &rarr;</button>"
+            )
+        if status == "active":
+            btns.append(
+                f"<button class='btn' type='button' "
+                f"onclick=\"campaignAction('{esc(cid)}','pause')\">Pause</button>"
+            )
+        elif status == "paused":
+            btns.append(
+                f"<button class='btn btn-primary' type='button' "
+                f"onclick=\"campaignAction('{esc(cid)}','resume')\">Resume</button>"
+            )
+
+        rows: list[str] = []
+        for t in c.get("targets") or []:
+            tst = str(t.get("status") or "pending").lower()
+            t_cls = {
+                "merged": "healthy",
+                "pr_opened": "status-open",
+                "queued": "partial",
+                "failed": "risk-critical",
+                "rejected": "risk-critical",
+                "pending": "muted",
+            }.get(tst, "muted")
+            pr_url = str(t.get("pr_url") or "")
+            if pr_url.startswith(("http://", "https://")):
+                ref_html = (
+                    f"<a class='pr-link' href='{esc(pr_url)}' target='_blank' "
+                    f"rel='noopener noreferrer'>{esc(_short_pr_label(pr_url))} &#8599;</a>"
+                )
+            elif t.get("job_id"):
+                ref_html = f"<code class='mono'>{esc(str(t['job_id']))}</code>"
+            else:
+                ref_html = "<span class='muted-txt'>—</span>"
+
+            w_lbl = "Canary (0)" if int(t.get("wave") or 0) == 0 else f"Wave {int(t.get('wave') or 0)}"
+            rows.append(
+                f"<tr>"
+                f"<td><span class='tag muted'>{esc(w_lbl)}</span></td>"
+                f"<td><span style='font-weight:600;color:var(--ink);'>{esc(str(t['repo_url']))}</span></td>"
+                f"<td class='muted-txt'>{esc(str(t.get('owner') or '—'))}</td>"
+                f"<td><span class='tag {t_cls}'>{esc(tst.upper())}</span></td>"
+                f"<td class='mono'>{int(t.get('findings_remediated') or 0)} / {int(t.get('findings_initial') or 0)}</td>"
+                f"<td>{ref_html}</td>"
+                f"</tr>"
+            )
+
+        cards.append(
+            f"<div class='camp-card'>"
+            f"  <div class='camp-head'>"
+            f"    <div>"
+            f"      <div class='camp-title'>{esc(str(c['name']))} "
+            f"        <span class='mono code-chip' style='margin-left:6px;'>{esc(cid)}</span> "
+            f"        <span class='tag {status_cls}'>{esc(status.upper())}</span>"
+            f"      </div>"
+            f"      <div class='camp-meta'>{esc(str(c.get('description') or ''))}</div>"
+            f"      <div style='margin-top:6px;'>{chips}</div>"
+            f"    </div>"
+            f"    <div class='camp-actions'>{''.join(btns)}</div>"
+            f"  </div>"
+            f"  <div class='camp-body'>"
+            f"    <div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.8rem;'>"
+            f"      <span><strong>Org Burn-Down: {burndown:.1f}%</strong> "
+            f"        ({int(p.get('findings_remediated') or 0)}/{int(p.get('findings_initial') or 0)} findings · "
+            f"        {int(p.get('merged_repos') or 0)} merged, {int(p.get('pr_opened_repos') or 0)} open PR, "
+            f"        {int(p.get('total_repos') or 0)} repos)</span>"
+            f"      <span>Canary Gate: <strong style='color:{'var(--green)' if canary_ok else 'var(--amber)'};'>"
+            f"        {'HEALTHY' if canary_ok else 'PENDING'}</strong> &middot; "
+            f"        Failure Rate: <strong>{fail_pct}%</strong> (limit {cap_pct}%)</span>"
+            f"    </div>"
+            f"    <div class='camp-bar'><div class='camp-fill' style='width:{min(100.0, burndown):.1f}%'></div></div>"
+            f"    <div class='wave-strip'>{wave_pills}</div>"
+            f"    {pause_html}"
+            f"  </div>"
+            f"  <table>"
+            f"    <thead><tr><th>Wave</th><th>Repository</th><th>Owner</th><th>Status</th><th>Findings Burn-Down</th><th>PR / Job</th></tr></thead>"
+            f"    <tbody>{''.join(rows)}</tbody>"
+            f"  </table>"
+            f"</div>"
+        )
+    return "\n".join(cards)

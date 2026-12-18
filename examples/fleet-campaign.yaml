@@ -1,0 +1,38 @@
+# Example Fleet-Scale Remediation Campaign Manifest
+# Run:
+#   openremedy campaign create --manifest examples/fleet-campaign.yaml --db openremedy.db
+#   openremedy campaign advance <CMP-ID> --db openremedy.db
+name: "Q4 Container Non-Root & Critical CVE Fleet Burn-Down"
+description: "Phased canary-first rollout remediating root containers and critical SCA CVEs across production services."
+min_severity: high
+target_cves:
+  - "CVE-2024-47072"
+  - "DS-0002"
+target_domains:
+  - "package"
+  - "container"
+
+rollout:
+  canary_count: 1
+  wave_size: 2
+  max_failure_rate: 0.25
+  require_canary_pass: true
+  max_prs_per_repo: 3
+
+repos:
+  - repo_url: "https://github.com/qlucent/openremedy-eval-webgoat"
+    tier: canary
+    owner: "@java-platform"
+    findings_count: 23
+  - repo_url: "https://github.com/qlucent/openremedy-eval-nodegoat"
+    tier: wave_1
+    owner: "@web-apps"
+    findings_count: 35
+  - repo_url: "https://github.com/qlucent/openremedy-eval-online-boutique"
+    tier: wave_1
+    owner: "@microservices-sec"
+    findings_count: 160
+  - repo_url: "https://github.com/qlucent/openremedy-demo-app"
+    tier: wave_2
+    owner: "@prodsec-demos"
+    findings_count: 72

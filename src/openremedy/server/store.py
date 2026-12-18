@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from openremedy.core.campaigns import compute_campaign_progress
+
 
 class JobStore:
     """Persistent store for queued remediation jobs, open PR rate limits, and MTTR telemetry."""
@@ -56,6 +58,38 @@ class JobStore:
                     outcome TEXT NOT NULL DEFAULT 'open',
                     opened_at TEXT NOT NULL,
                     closed_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS campaigns (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    pause_reason TEXT NOT NULL DEFAULT '',
+                    min_severity TEXT NOT NULL DEFAULT 'high',
+                    current_wave INTEGER NOT NULL DEFAULT 0,
+                    target_cves_json TEXT NOT NULL DEFAULT '[]',
+                    target_packages_json TEXT NOT NULL DEFAULT '[]',
+                    target_domains_json TEXT NOT NULL DEFAULT '[]',
+                    rollout_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS campaign_targets (
+                    campaign_id TEXT NOT NULL,
+                    repo_url TEXT NOT NULL,
+                    wave INTEGER NOT NULL DEFAULT 0,
+                    tier TEXT NOT NULL DEFAULT '',
+                    owner TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    job_id TEXT,
+                    pr_url TEXT,
+                    prs_opened INTEGER NOT NULL DEFAULT 0,
+                    findings_initial INTEGER NOT NULL DEFAULT 0,
+                    findings_remediated INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (campaign_id, repo_url)
                 );
                 """
             )
@@ -231,6 +265,162 @@ class JobStore:
             ).fetchall()
         return [_row_to_pr(r) for r in rows]
 
+    def create_campaign(
+        self,
+        *,
+        name: str,
+        description: str = "",
+        target_cves: list[str] | None = None,
+        target_packages: list[str] | None = None,
+        target_domains: list[str] | None = None,
+        min_severity: str = "high",
+        rollout: dict[str, Any] | None = None,
+        targets: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        cid = f"CMP-{uuid.uuid4().hex[:10].upper()}"
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO campaigns (
+                    id, name, description, status, pause_reason, min_severity, current_wave,
+                    target_cves_json, target_packages_json, target_domains_json, rollout_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, 'draft', '', ?, 0, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    name,
+                    description,
+                    min_severity,
+                    json.dumps(target_cves or []),
+                    json.dumps(target_packages or []),
+                    json.dumps(target_domains or []),
+                    json.dumps(rollout or {}),
+                    now,
+                    now,
+                ),
+            )
+            for t in targets or []:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO campaign_targets (
+                        campaign_id, repo_url, wave, tier, owner, status,
+                        findings_initial, findings_remediated, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, 0, ?)
+                    """,
+                    (
+                        cid,
+                        str(t["repo_url"]),
+                        int(t.get("wave", 0)),
+                        str(t.get("tier", "")),
+                        str(t.get("owner", "")),
+                        int(t.get("findings_initial", 0)),
+                        now,
+                    ),
+                )
+        return self.get_campaign(cid) or {}
+
+    def get_campaign(self, campaign_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+            if row is None:
+                return None
+            t_rows = conn.execute(
+                "SELECT * FROM campaign_targets WHERE campaign_id = ? ORDER BY wave ASC, repo_url ASC",
+                (campaign_id,),
+            ).fetchall()
+        camp = _row_to_campaign(row)
+        targets = [_row_to_campaign_target(r) for r in t_rows]
+        camp["targets"] = targets
+        camp["progress"] = compute_campaign_progress(camp, targets)
+        return camp
+
+    def list_campaigns(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM campaigns ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                camp = _row_to_campaign(row)
+                t_rows = conn.execute(
+                    "SELECT * FROM campaign_targets WHERE campaign_id = ? ORDER BY wave ASC, repo_url ASC",
+                    (camp["id"],),
+                ).fetchall()
+                targets = [_row_to_campaign_target(r) for r in t_rows]
+                camp["targets"] = targets
+                camp["progress"] = compute_campaign_progress(camp, targets)
+                out.append(camp)
+        return out
+
+    def update_campaign_status(
+        self,
+        campaign_id: str,
+        status: str,
+        pause_reason: str | None = None,
+        current_wave: int | None = None,
+    ) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            if pause_reason is not None and current_wave is not None:
+                cur = conn.execute(
+                    "UPDATE campaigns SET status = ?, pause_reason = ?, current_wave = ?, updated_at = ? WHERE id = ?",
+                    (status, pause_reason, current_wave, now, campaign_id),
+                )
+            elif pause_reason is not None:
+                cur = conn.execute(
+                    "UPDATE campaigns SET status = ?, pause_reason = ?, updated_at = ? WHERE id = ?",
+                    (status, pause_reason, now, campaign_id),
+                )
+            elif current_wave is not None:
+                cur = conn.execute(
+                    "UPDATE campaigns SET status = ?, current_wave = ?, updated_at = ? WHERE id = ?",
+                    (status, current_wave, now, campaign_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?",
+                    (status, now, campaign_id),
+                )
+            return cur.rowcount > 0
+
+    def update_campaign_target(
+        self,
+        campaign_id: str,
+        repo_url: str,
+        *,
+        status: str | None = None,
+        job_id: str | None = None,
+        pr_url: str | None = None,
+        prs_opened: int | None = None,
+        findings_remediated: int | None = None,
+    ) -> bool:
+        sets: list[str] = ["updated_at = ?"]
+        vals: list[Any] = [datetime.now(UTC).isoformat()]
+        if status is not None:
+            sets.append("status = ?")
+            vals.append(status)
+        if job_id is not None:
+            sets.append("job_id = ?")
+            vals.append(job_id)
+        if pr_url is not None:
+            sets.append("pr_url = ?")
+            vals.append(pr_url)
+        if prs_opened is not None:
+            sets.append("prs_opened = ?")
+            vals.append(prs_opened)
+        if findings_remediated is not None:
+            sets.append("findings_remediated = ?")
+            vals.append(findings_remediated)
+        vals.extend([campaign_id, repo_url])
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE campaign_targets SET {', '.join(sets)} WHERE campaign_id = ? AND repo_url = ?",
+                tuple(vals),
+            )
+            return cur.rowcount > 0
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
@@ -239,7 +429,8 @@ class JobStore:
             pr_rows = conn.execute(
                 "SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs"
             ).fetchall()
-        return _aggregate_metrics(job_rows, pr_rows)
+        campaigns = self.list_campaigns(limit=200)
+        return _aggregate_metrics(job_rows, pr_rows, campaigns)
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
@@ -276,6 +467,52 @@ def _row_to_job(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "result": json.loads(row["result_json"]) if isinstance(row["result_json"], str) else row["result_json"],
         "created_at": row["created_at"],
         "completed_at": row["completed_at"],
+    }
+
+
+def _load_json_field(val: Any, default: Any) -> Any:
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return default
+    return val if val is not None else default
+
+
+def _row_to_campaign(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    return {
+        "id": raw["id"],
+        "name": raw["name"],
+        "description": raw.get("description", ""),
+        "status": raw.get("status", "draft"),
+        "pause_reason": raw.get("pause_reason", ""),
+        "min_severity": raw.get("min_severity", "high"),
+        "current_wave": int(raw.get("current_wave", 0)),
+        "target_cves": _load_json_field(raw.get("target_cves_json"), []),
+        "target_packages": _load_json_field(raw.get("target_packages_json"), []),
+        "target_domains": _load_json_field(raw.get("target_domains_json"), []),
+        "rollout": _load_json_field(raw.get("rollout_json"), {}),
+        "created_at": raw.get("created_at", ""),
+        "updated_at": raw.get("updated_at", ""),
+    }
+
+
+def _row_to_campaign_target(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    return {
+        "campaign_id": raw["campaign_id"],
+        "repo_url": raw["repo_url"],
+        "wave": int(raw.get("wave", 0)),
+        "tier": str(raw.get("tier") or ""),
+        "owner": str(raw.get("owner") or ""),
+        "status": str(raw.get("status") or "pending"),
+        "job_id": raw.get("job_id"),
+        "pr_url": raw.get("pr_url"),
+        "prs_opened": int(raw.get("prs_opened") or 0),
+        "findings_initial": int(raw.get("findings_initial") or 0),
+        "findings_remediated": int(raw.get("findings_remediated") or 0),
+        "updated_at": raw.get("updated_at", ""),
     }
 
 
@@ -338,6 +575,44 @@ class PostgresJobStore:
                         outcome TEXT NOT NULL DEFAULT 'open',
                         opened_at TEXT NOT NULL,
                         closed_at TEXT
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS campaigns (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'draft',
+                        pause_reason TEXT NOT NULL DEFAULT '',
+                        min_severity TEXT NOT NULL DEFAULT 'high',
+                        current_wave INTEGER NOT NULL DEFAULT 0,
+                        target_cves_json TEXT NOT NULL DEFAULT '[]',
+                        target_packages_json TEXT NOT NULL DEFAULT '[]',
+                        target_domains_json TEXT NOT NULL DEFAULT '[]',
+                        rollout_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS campaign_targets (
+                        campaign_id TEXT NOT NULL,
+                        repo_url TEXT NOT NULL,
+                        wave INTEGER NOT NULL DEFAULT 0,
+                        tier TEXT NOT NULL DEFAULT '',
+                        owner TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        job_id TEXT,
+                        pr_url TEXT,
+                        prs_opened INTEGER NOT NULL DEFAULT 0,
+                        findings_initial INTEGER NOT NULL DEFAULT 0,
+                        findings_remediated INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (campaign_id, repo_url)
                     );
                     """
                 )
@@ -512,6 +787,177 @@ class PostgresJobStore:
             cur.execute("SELECT * FROM tracked_prs ORDER BY opened_at DESC LIMIT %s", (limit,))
             return [_row_to_pr(r) for r in cur.fetchall()]
 
+    def create_campaign(
+        self,
+        *,
+        name: str,
+        description: str = "",
+        target_cves: list[str] | None = None,
+        target_packages: list[str] | None = None,
+        target_domains: list[str] | None = None,
+        min_severity: str = "high",
+        rollout: dict[str, Any] | None = None,
+        targets: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        cid = f"CMP-{uuid.uuid4().hex[:10].upper()}"
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO campaigns (
+                        id, name, description, status, pause_reason, min_severity, current_wave,
+                        target_cves_json, target_packages_json, target_domains_json, rollout_json,
+                        created_at, updated_at
+                    ) VALUES (%s, %s, %s, 'draft', '', %s, 0, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        cid,
+                        name,
+                        description,
+                        min_severity,
+                        json.dumps(target_cves or []),
+                        json.dumps(target_packages or []),
+                        json.dumps(target_domains or []),
+                        json.dumps(rollout or {}),
+                        now,
+                        now,
+                    ),
+                )
+                for t in targets or []:
+                    cur.execute(
+                        """
+                        INSERT INTO campaign_targets (
+                            campaign_id, repo_url, wave, tier, owner, status,
+                            findings_initial, findings_remediated, updated_at
+                        ) VALUES (%s, %s, %s, %s, %s, 'pending', %s, 0, %s)
+                        ON CONFLICT (campaign_id, repo_url) DO UPDATE SET
+                            wave = EXCLUDED.wave,
+                            tier = EXCLUDED.tier,
+                            owner = EXCLUDED.owner,
+                            findings_initial = EXCLUDED.findings_initial,
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (
+                            cid,
+                            str(t["repo_url"]),
+                            int(t.get("wave", 0)),
+                            str(t.get("tier", "")),
+                            str(t.get("owner", "")),
+                            int(t.get("findings_initial", 0)),
+                            now,
+                        ),
+                    )
+            conn.commit()
+        return self.get_campaign(cid) or {}
+
+    def get_campaign(self, campaign_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM campaigns WHERE id = %s", (campaign_id,))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            cur.execute(
+                "SELECT * FROM campaign_targets WHERE campaign_id = %s ORDER BY wave ASC, repo_url ASC",
+                (campaign_id,),
+            )
+            t_rows = cur.fetchall()
+        camp = _row_to_campaign(row)
+        targets = [_row_to_campaign_target(r) for r in t_rows]
+        camp["targets"] = targets
+        camp["progress"] = compute_campaign_progress(camp, targets)
+        return camp
+
+    def list_campaigns(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT %s", (limit,))
+            rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                camp = _row_to_campaign(row)
+                cur.execute(
+                    "SELECT * FROM campaign_targets WHERE campaign_id = %s ORDER BY wave ASC, repo_url ASC",
+                    (camp["id"],),
+                )
+                targets = [_row_to_campaign_target(r) for r in cur.fetchall()]
+                camp["targets"] = targets
+                camp["progress"] = compute_campaign_progress(camp, targets)
+                out.append(camp)
+        return out
+
+    def update_campaign_status(
+        self,
+        campaign_id: str,
+        status: str,
+        pause_reason: str | None = None,
+        current_wave: int | None = None,
+    ) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                if pause_reason is not None and current_wave is not None:
+                    cur.execute(
+                        "UPDATE campaigns SET status = %s, pause_reason = %s, current_wave = %s, updated_at = %s WHERE id = %s",
+                        (status, pause_reason, current_wave, now, campaign_id),
+                    )
+                elif pause_reason is not None:
+                    cur.execute(
+                        "UPDATE campaigns SET status = %s, pause_reason = %s, updated_at = %s WHERE id = %s",
+                        (status, pause_reason, now, campaign_id),
+                    )
+                elif current_wave is not None:
+                    cur.execute(
+                        "UPDATE campaigns SET status = %s, current_wave = %s, updated_at = %s WHERE id = %s",
+                        (status, current_wave, now, campaign_id),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE campaigns SET status = %s, updated_at = %s WHERE id = %s",
+                        (status, now, campaign_id),
+                    )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
+
+    def update_campaign_target(
+        self,
+        campaign_id: str,
+        repo_url: str,
+        *,
+        status: str | None = None,
+        job_id: str | None = None,
+        pr_url: str | None = None,
+        prs_opened: int | None = None,
+        findings_remediated: int | None = None,
+    ) -> bool:
+        sets: list[str] = ["updated_at = %s"]
+        vals: list[Any] = [datetime.now(UTC).isoformat()]
+        if status is not None:
+            sets.append("status = %s")
+            vals.append(status)
+        if job_id is not None:
+            sets.append("job_id = %s")
+            vals.append(job_id)
+        if pr_url is not None:
+            sets.append("pr_url = %s")
+            vals.append(pr_url)
+        if prs_opened is not None:
+            sets.append("prs_opened = %s")
+            vals.append(prs_opened)
+        if findings_remediated is not None:
+            sets.append("findings_remediated = %s")
+            vals.append(findings_remediated)
+        vals.extend([campaign_id, repo_url])
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE campaign_targets SET {', '.join(sets)} WHERE campaign_id = %s AND repo_url = %s",
+                    tuple(vals),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -520,13 +966,18 @@ class PostgresJobStore:
             job_rows = cur.fetchall()
             cur.execute("SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs")
             pr_rows = cur.fetchall()
-        return _aggregate_metrics(job_rows, pr_rows)
+        campaigns = self.list_campaigns(limit=200)
+        return _aggregate_metrics(job_rows, pr_rows, campaigns)
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
 
 
-def _aggregate_metrics(job_rows: list[Any], pr_rows: list[Any]) -> dict[str, Any]:
+def _aggregate_metrics(
+    job_rows: list[Any],
+    pr_rows: list[Any],
+    campaigns: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     jobs_by_status = {r["status"]: int(r["cnt"]) for r in job_rows}
     vex_total = sum(int(r["vex"] or 0) for r in job_rows)
 
@@ -551,6 +1002,10 @@ def _aggregate_metrics(job_rows: list[Any], pr_rows: list[Any]) -> dict[str, Any
             rejected_prs += 1
 
     decided = merged_prs + rejected_prs
+    camp_list = campaigns or []
+    active_camps = sum(1 for c in camp_list if str(c.get("status", "")).lower() == "active")
+    burndown_vals = [float((c.get("progress") or {}).get("burndown_pct", 0.0)) for c in camp_list]
+    avg_burndown = round(sum(burndown_vals) / len(burndown_vals), 1) if burndown_vals else 0.0
     return {
         "jobs_total": sum(jobs_by_status.values()),
         "jobs_by_status": jobs_by_status,
@@ -562,6 +1017,9 @@ def _aggregate_metrics(job_rows: list[Any], pr_rows: list[Any]) -> dict[str, Any
         "pr_merge_rate": round(merged_prs / decided, 4) if decided > 0 else 0.0,
         "mttr_seconds_avg": round(sum(mttr_samples) / len(mttr_samples), 2) if mttr_samples else 0.0,
         "vex_suppressed_total": vex_total,
+        "campaigns_total": len(camp_list),
+        "campaigns_active": active_camps,
+        "campaign_burndown_avg_pct": avg_burndown,
     }
 
 
@@ -588,6 +1046,12 @@ def _format_prometheus(m: dict[str, Any]) -> str:
         "# HELP openremedy_vex_suppressed_total Total findings suppressed via VEX",
         "# TYPE openremedy_vex_suppressed_total counter",
         f"openremedy_vex_suppressed_total {m['vex_suppressed_total']}",
+        "# HELP openremedy_campaigns_active Currently active fleet remediation campaigns",
+        "# TYPE openremedy_campaigns_active gauge",
+        f"openremedy_campaigns_active {m.get('campaigns_active', 0)}",
+        "# HELP openremedy_campaign_burndown_avg_pct Average org-wide remediation burn-down percent across campaigns",
+        "# TYPE openremedy_campaign_burndown_avg_pct gauge",
+        f"openremedy_campaign_burndown_avg_pct {m.get('campaign_burndown_avg_pct', 0.0)}",
     ])
     return "\n".join(lines) + "\n"
 

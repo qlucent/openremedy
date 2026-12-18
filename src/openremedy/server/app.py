@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from openremedy import __version__
+from openremedy.core.campaigns import CampaignController, CampaignSpec
 from openremedy.server.store import create_job_store
 from openremedy.server.ui import render_dashboard_html
 
@@ -34,6 +35,11 @@ class RecordPRRequest(BaseModel):
     draft: bool = False
     impact: dict[str, Any] = Field(default_factory=dict)
     patch_diff: str = ""
+
+
+class CampaignActionRequest(BaseModel):
+    reason: str = ""
+    force: bool = False
 
 
 def create_app(
@@ -68,14 +74,99 @@ def create_app(
         metrics = store.compute_metrics()
         jobs = store.list_jobs(limit=25)
         prs = store.list_prs(limit=25)
+        campaigns = store.list_campaigns(limit=25)
         return HTMLResponse(
             content=render_dashboard_html(
                 metrics,
                 jobs,
                 prs,
                 max_open_prs_per_repo=max_open_prs_per_repo,
+                campaigns=campaigns,
             )
         )
+
+    @app.post("/api/v1/campaigns", status_code=201)
+    def create_campaign(
+        spec: CampaignSpec,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        try:
+            return CampaignController(store).create_campaign(spec)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/campaigns")
+    def list_campaigns(limit: int = 50) -> list[dict[str, Any]]:
+        return store.list_campaigns(limit=limit)
+
+    @app.get("/api/v1/campaigns/{campaign_id}")
+    def get_campaign(campaign_id: str, sync: bool = True) -> dict[str, Any]:
+        ctrl = CampaignController(store)
+        try:
+            camp = ctrl.sync_campaign(campaign_id) if sync else store.get_campaign(campaign_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if camp is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        return camp
+
+    @app.post("/api/v1/campaigns/{campaign_id}/advance")
+    def advance_campaign_wave(
+        campaign_id: str,
+        req: CampaignActionRequest | None = None,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        body = req or CampaignActionRequest()
+        try:
+            res = CampaignController(store).advance_wave(
+                campaign_id,
+                force=body.force,
+                max_open_prs_per_repo=max_open_prs_per_repo,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if res.blocked_reason:
+            raise HTTPException(status_code=409, detail=res.blocked_reason)
+        return res.model_dump()
+
+    @app.post("/api/v1/campaigns/{campaign_id}/pause")
+    def pause_campaign(
+        campaign_id: str,
+        req: CampaignActionRequest | None = None,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        reason = (req.reason if req and req.reason else "Paused via API")
+        try:
+            return CampaignController(store).pause_campaign(campaign_id, reason=reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/campaigns/{campaign_id}/resume")
+    def resume_campaign(
+        campaign_id: str,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        try:
+            return CampaignController(store).resume_campaign(campaign_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/campaigns/{campaign_id}/abort")
+    def abort_campaign(
+        campaign_id: str,
+        req: CampaignActionRequest | None = None,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        reason = (req.reason if req and req.reason else "Aborted via API")
+        try:
+            return CampaignController(store).abort_campaign(campaign_id, reason=reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/v1/prs")
     def list_prs(limit: int = 50) -> list[dict[str, Any]]:
