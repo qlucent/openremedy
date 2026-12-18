@@ -1,6 +1,6 @@
 # Real-world OSS vulnerable repositories for `openremedy benchmark-live`
 # Each target is scanned live (pre-scan -> remediate -> apply verified patches -> post-scan)
-# to measure genuine vulnerability elimination rate with real Trivy, Checkov, and Semgrep binaries.
+# to measure genuine vulnerability elimination rate with real Trivy, Checkov, Semgrep, and govulncheck binaries.
 
 targets:
   - name: terragoat
@@ -24,18 +24,40 @@ targets:
     ref: master
     scanners: [trivy]
     max_prs: 100
-    description: "Real Python/Django vulnerable dependencies"
+    description: "Real Python/Django vulnerable dependencies (requirements.txt)"
 
   - name: nodegoat
     repo_url: https://github.com/OWASP/NodeGoat.git
     ref: master
     scanners: [trivy]
     max_prs: 100
-    description: "Real Node.js Express vulnerable npm packages (package.json)"
+    description: "Real Node.js Express vulnerable npm packages (package.json + package-lock.json)"
 
-  - name: webgoat
-    repo_url: https://github.com/WebGoat/WebGoat.git
+  - name: go-test-bench
+    repo_url: https://github.com/Contrast-Security-OSS/go-test-bench.git
     ref: main
     scanners: [trivy]
-    max_prs: 100
-    description: "Real Java/Maven dependency vulnerabilities"
+    max_prs: 50
+    analyze_reachability: true
+    description: "Real Go vulnerable modules (go.mod) with govulncheck call-graph reachability"
+
+  - name: railsgoat
+    repo_url: https://github.com/OWASP/railsgoat.git
+    ref: main
+    scanners: [trivy]
+    max_prs: 50
+    description: "Real Ruby on Rails vulnerable gems (Gemfile + Gemfile.lock)"
+
+  - name: pygoat-docker
+    repo_url: https://github.com/adeyosemanputra/pygoat.git
+    ref: master
+    scanners: [trivy_config]
+    max_prs: 10
+    description: "Real Dockerfile security misconfigurations (DS002/DS026/DS029)"
+
+  - name: pygoat-sast
+    repo_url: https://github.com/adeyosemanputra/pygoat.git
+    ref: master
+    scanners: [semgrep]
+    max_prs: 30
+    description: "Real Python/Django SAST findings with deterministic Semgrep autofix"

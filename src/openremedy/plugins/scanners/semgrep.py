@@ -27,8 +27,10 @@ class SemgrepScanner:
             severity = _map_semgrep_severity(extra.get("severity", ""), meta)
             cwe_ids = _extract_cwes(meta.get("cwe"))
 
-            start_line = result.get("start", {}).get("line")
-            end_line = result.get("end", {}).get("line")
+            start_obj = result.get("start", {})
+            end_obj = result.get("end", {})
+            start_line = start_obj.get("line")
+            end_line = end_obj.get("line")
             file_path = result.get("path", "")
 
             findings.append(
@@ -49,6 +51,8 @@ class SemgrepScanner:
                     ),
                     raw_metadata={
                         "autofix_hint": extra.get("fix"),
+                        "start_offset": start_obj.get("offset"),
+                        "end_offset": end_obj.get("offset"),
                         "owasp": meta.get("owasp"),
                         "confidence": meta.get("confidence"),
                     },

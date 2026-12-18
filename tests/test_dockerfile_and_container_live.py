@@ -76,3 +76,52 @@ def test_live_runner_dockerfile_trivy_config_elimination(tmp_path: Path) -> None
     assert report.total_pre_findings == 3
     assert report.total_post_findings == 0
     assert report.overall_reduction_pct == 100.0
+
+
+def test_semgrep_autofix_works_via_byte_offsets_when_lines_redacted(tmp_path: Path) -> None:
+    import json
+
+    from openremedy.plugins.fixers.semgrep_autofix import SemgrepAutofixFixer
+    from openremedy.plugins.scanners.semgrep import SemgrepScanner
+
+    src = "import yaml\ndata = yaml.load(raw)\n"
+    (tmp_path / "loader.py").write_text(src, encoding="utf-8")
+    start_off = src.index("yaml.load(raw)")
+    end_off = start_off + len("yaml.load(raw)")
+
+    report_path = tmp_path / "semgrep.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "check_id": "python.lang.security.deserialization.avoid-pyyaml-load",
+                        "path": "loader.py",
+                        "start": {"line": 2, "col": 8, "offset": start_off},
+                        "end": {"line": 2, "col": 22, "offset": end_off},
+                        "extra": {
+                            "severity": "ERROR",
+                            "message": "Avoid unsafe yaml.load",
+                            "lines": "requires login",
+                            "fix": "yaml.safe_load(raw)",
+                            "metadata": {"cwe": ["CWE-502"]},
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    findings = SemgrepScanner().ingest(report_path)
+    unit = FixUnit(
+        id="FU-SG-OFF",
+        repo_url="example/py",
+        domain=Domain.CODE,
+        findings=findings,
+        recommended_strategy=FixStrategy.SEMGREP_AUTOFIX,
+        target_files=["loader.py"],
+    )
+    prop = SemgrepAutofixFixer().propose_fix(unit, tmp_path)
+    assert prop is not None
+    assert "yaml.safe_load(raw)" in prop.edits[0].new_content

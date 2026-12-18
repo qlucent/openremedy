@@ -8,7 +8,7 @@ on:
       targets:
         description: "Comma-separated target names from benchmarks/live-targets.yaml"
         required: false
-        default: "terragoat,kubernetes-goat,pygoat,nodegoat"
+        default: "terragoat,kubernetes-goat,pygoat,nodegoat,go-test-bench,railsgoat,pygoat-docker,pygoat-sast"
 
 permissions:
   contents: read
@@ -25,10 +25,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install OpenRemedy and Checkov
+      - name: Set up Go for govulncheck
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Install OpenRemedy, Checkov, Semgrep, and govulncheck
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[server]" checkov
+          pip install -e ".[server]" checkov semgrep
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install Trivy
         run: |
@@ -38,7 +45,7 @@ jobs:
       - name: Run Real-Scanner Live Benchmarks
         shell: bash
         env:
-          INPUT_TARGETS: ${{ github.event.inputs.targets || 'terragoat,kubernetes-goat,pygoat,nodegoat' }}
+          INPUT_TARGETS: ${{ github.event.inputs.targets || 'terragoat,kubernetes-goat,pygoat,nodegoat,go-test-bench,railsgoat,pygoat-docker,pygoat-sast' }}
         run: |
           ARGS=()
           IFS=',' read -ra TARGET_LIST <<< "$INPUT_TARGETS"
