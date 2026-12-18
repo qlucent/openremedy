@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from openremedy import __version__
 from openremedy.core.campaigns import CampaignController, CampaignSpec
+from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
 from openremedy.server.store import create_job_store
 from openremedy.server.ui import render_dashboard_html
 
@@ -40,6 +41,16 @@ class RecordPRRequest(BaseModel):
 class CampaignActionRequest(BaseModel):
     reason: str = ""
     force: bool = False
+
+
+class CreateWaiverRequest(BaseModel):
+    cve_or_rule_id: str
+    repo_url: str = ""
+    package_name: str = ""
+    reason: str
+    approved_by: str
+    ticket_id: str = ""
+    expires_at: str
 
 
 def create_app(
@@ -75,6 +86,10 @@ def create_app(
         jobs = store.list_jobs(limit=25)
         prs = store.list_prs(limit=25)
         campaigns = store.list_campaigns(limit=25)
+        waivers = store.list_waivers(limit=100)
+        sla_summary = summarize_sla_posture(
+            prs, SlaPolicy(), [WaiverRecord.model_validate(w) for w in waivers]
+        )
         return HTMLResponse(
             content=render_dashboard_html(
                 metrics,
@@ -82,8 +97,47 @@ def create_app(
                 prs,
                 max_open_prs_per_repo=max_open_prs_per_repo,
                 campaigns=campaigns,
+                waivers=waivers,
+                sla_summary=sla_summary,
             )
         )
+
+    @app.post("/api/v1/waivers", status_code=201)
+    def create_waiver(
+        req: CreateWaiverRequest,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        rec = WaiverRecord(
+            cve_or_rule_id=req.cve_or_rule_id,
+            repo_url=req.repo_url,
+            package_name=req.package_name,
+            reason=req.reason,
+            approved_by=req.approved_by,
+            ticket_id=req.ticket_id,
+            expires_at=req.expires_at,
+        )
+        return store.create_waiver(rec)
+
+    @app.get("/api/v1/waivers")
+    def list_waivers(limit: int = 200) -> list[dict[str, Any]]:
+        return store.list_waivers(limit=limit)
+
+    @app.post("/api/v1/waivers/{waiver_id}/revoke")
+    def revoke_waiver(
+        waiver_id: str,
+        authorization: str = Header(default="", alias="Authorization"),
+    ) -> dict[str, Any]:
+        _require_api_auth(authorization)
+        if not store.revoke_waiver(waiver_id):
+            raise HTTPException(status_code=404, detail="Waiver not found")
+        return store.get_waiver(waiver_id) or {"id": waiver_id, "status": "revoked"}
+
+    @app.get("/api/v1/sla/summary")
+    def sla_summary() -> dict[str, Any]:
+        prs = store.list_prs(limit=200)
+        waivers = [WaiverRecord.model_validate(w) for w in store.list_waivers(limit=500)]
+        return summarize_sla_posture(prs, SlaPolicy(), waivers)
 
     @app.post("/api/v1/campaigns", status_code=201)
     def create_campaign(

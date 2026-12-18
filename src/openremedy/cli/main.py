@@ -58,6 +58,12 @@ campaign_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(campaign_app, name="campaign")
+waiver_app = typer.Typer(
+    name="waiver",
+    help="Manage auditable, time-bound vulnerability waivers and SLA risk acceptances.",
+    no_args_is_help=True,
+)
+app.add_typer(waiver_app, name="waiver")
 console = Console()
 
 
@@ -164,10 +170,13 @@ def plan(
     ),
     govulncheck: Path | None = typer.Option(None, "--govulncheck", help="Optional `govulncheck -json` report"),
     skip_unreachable: bool = typer.Option(False, "--skip-unreachable", help="Skip proven-unreachable findings"),
+    waivers: Path | None = typer.Option(None, "--waivers", help="YAML/JSON file of time-bound waivers"),
     repo_url: str = typer.Option("", "--repo-url", help="Repository URL for asset attribution"),
     min_severity: Severity = typer.Option(Severity.MEDIUM, "--min-severity"),
 ) -> None:
     """Ingest findings, deduplicate, group into FixUnits, and print the prioritized remediation plan."""
+    from openremedy.core.sla import apply_waiver_filter, load_waivers_file
+
     findings = _ingest_reports(sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, repo_url=repo_url)
     if analyze_reachability or govulncheck is not None:
         findings = StaticReachabilityAnalyzer().analyze(
@@ -176,13 +185,30 @@ def plan(
             govulncheck_report=govulncheck,
         ).findings
     vex_res = apply_vex_filter(findings, _load_vex_files(vex))
+    active_findings = vex_res.active_findings
+    waived_count = 0
+    if waivers is not None and waivers.exists():
+        active_findings, waived_list, expired_w = apply_waiver_filter(
+            active_findings, load_waivers_file(waivers), repo_url=repo_url
+        )
+        waived_count = len(waived_list)
+        if expired_w:
+            console.print(
+                f"[yellow]Warning: {len(expired_w)} expired waiver(s) re-surfaced findings: "
+                f"{', '.join(w.id for w in expired_w)}[/yellow]"
+            )
     units = group_findings(
-        vex_res.active_findings,
+        active_findings,
         min_severity=min_severity,
         skip_unreachable=skip_unreachable,
     )
 
-    suppressed_note = f", {len(vex_res.suppressed)} VEX-suppressed" if vex_res.suppressed else ""
+    suppressed_bits: list[str] = []
+    if vex_res.suppressed:
+        suppressed_bits.append(f"{len(vex_res.suppressed)} VEX-suppressed")
+    if waived_count:
+        suppressed_bits.append(f"{waived_count} waived")
+    suppressed_note = f", {', '.join(suppressed_bits)}" if suppressed_bits else ""
     table = Table(title=f"OpenRemedy Plan ({len(findings)} findings -> {len(units)} FixUnits{suppressed_note})")
     table.add_column("FixUnit ID", style="cyan", no_wrap=True)
     table.add_column("Domain", no_wrap=True)
@@ -270,18 +296,33 @@ def remediate(
         "--sync-lockfiles/--no-sync-lockfiles",
         help="Regenerate native lockfiles (npm/go/poetry/cargo/bundle) when native toolchain is installed",
     ),
+    waivers: Path | None = typer.Option(None, "--waivers", help="YAML/JSON file of time-bound waivers"),
     fail_on_error: bool = typer.Option(False, "--fail-on-error", help="Exit with code 2 if any FixUnit fails"),
 ) -> None:
     """Run the full ingest -> group -> fix -> verify -> PR remediation loop."""
+    from openremedy.core.sla import apply_waiver_filter, load_waivers_file
+
     policy_cfg = load_config(config_file, workspace_dir=repo)
+    effective_repo_url = github_repo or gitlab_project or str(repo)
     findings = _ingest_reports(
         sarif,
         trivy,
         semgrep=semgrep,
         grype=grype,
         checkov=checkov,
-        repo_url=github_repo or gitlab_project or str(repo),
+        repo_url=effective_repo_url,
     )
+    waiver_path = waivers or (repo / policy_cfg.waivers_file if policy_cfg.waivers_file else None)
+    if waiver_path is not None and waiver_path.exists():
+        findings, waived_list, expired_w = apply_waiver_filter(
+            findings, load_waivers_file(waiver_path), repo_url=effective_repo_url
+        )
+        if waived_list:
+            console.print(f"[cyan]Suppressed {len(waived_list)} finding(s) via active time-bound waiver(s).[/cyan]")
+        if expired_w:
+            console.print(
+                f"[yellow]Expired waiver(s) re-surfaced findings: {', '.join(w.id for w in expired_w)}[/yellow]"
+            )
     if not findings:
         console.print(
             "[yellow]No findings ingested. Pass --sarif, --trivy, --semgrep, --grype, or --checkov reports.[/yellow]"
@@ -1109,6 +1150,117 @@ def campaign_abort(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"[red]Aborted[/red] {camp['id']} — {camp['pause_reason']}")
+
+
+@waiver_app.command("create")
+def waiver_create(
+    cve: str = typer.Option(..., "--cve", help="CVE ID, scanner rule ID, or '*'"),
+    reason: str = typer.Option(..., "--reason", help="Audit justification for temporary risk acceptance"),
+    approved_by: str = typer.Option(..., "--approved-by", help="Approver handle or email"),
+    expires_at: str = typer.Option(..., "--expires-at", help="ISO-8601 expiry timestamp (e.g. 2027-03-01T00:00:00Z)"),
+    repo_url: str = typer.Option("", "--repo-url", help="Optional repository scope"),
+    package: str = typer.Option("", "--package", help="Optional package scope"),
+    ticket: str = typer.Option("", "--ticket", help="Tracking ticket (e.g. SEC-412)"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Register an auditable, time-bound vulnerability waiver."""
+    from openremedy.core.sla import WaiverRecord
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    rec = WaiverRecord(
+        cve_or_rule_id=cve,
+        repo_url=repo_url,
+        package_name=package,
+        reason=reason,
+        approved_by=approved_by,
+        ticket_id=ticket,
+        expires_at=expires_at,
+    )
+    saved = store.create_waiver(rec)
+    console.print(
+        f"[green]Registered Waiver[/green] [bold]{saved['id']}[/bold] for `{saved['cve_or_rule_id']}` "
+        f"(expires {saved['expires_at'][:10]}, approved by {saved['approved_by']})"
+    )
+
+
+@waiver_app.command("list")
+def waiver_list(
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """List all time-bound waivers with live active/expired/revoked status."""
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    waivers = store.list_waivers(limit=200)
+    table = Table(title=f"OpenRemedy Time-Bound Waivers ({len(waivers)})")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("CVE / Rule", no_wrap=True)
+    table.add_column("Scope")
+    table.add_column("Approver")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Expires", no_wrap=True)
+    for w in waivers:
+        table.add_row(
+            w["id"],
+            w["cve_or_rule_id"],
+            w.get("repo_url") or "*",
+            f"{w['approved_by']} ({w['ticket_id']})" if w.get("ticket_id") else w["approved_by"],
+            str(w.get("effective_status", w["status"])).upper(),
+            str(w["expires_at"])[:10],
+        )
+    console.print(table)
+
+
+@waiver_app.command("revoke")
+def waiver_revoke(
+    waiver_id: str = typer.Argument(...),
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+) -> None:
+    """Immediately revoke an active waiver."""
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db, database_url=database_url)
+    if not store.revoke_waiver(waiver_id):
+        console.print(f"[red]Waiver not found: {waiver_id}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"[yellow]Revoked waiver {waiver_id}[/yellow]")
+
+
+@app.command("sla-report")
+def sla_report(
+    db: Path = typer.Option(Path("openremedy.db"), "--db"),
+    database_url: str | None = typer.Option(None, "--database-url"),
+    config_file: Path | None = typer.Option(None, "--config", help="Optional openremedy.yaml for custom SLA days"),
+    markdown_out: Path | None = typer.Option(None, "--markdown-out", help="Write Markdown SLA compliance report"),
+    fail_on_breach: bool = typer.Option(False, "--fail-on-breach", help="Exit with code 2 if any PR breaches SLA"),
+) -> None:
+    """Audit remediation SLA compliance, overdue breaches, and expiring waivers."""
+    from openremedy.core.sla import WaiverRecord, render_sla_markdown, summarize_sla_posture
+    from openremedy.server.store import create_job_store
+
+    cfg = load_config(config_file)
+    store = create_job_store(db_path=db, database_url=database_url)
+    prs = store.list_prs(limit=500)
+    waivers = [WaiverRecord.model_validate(w) for w in store.list_waivers(limit=500)]
+    summary = summarize_sla_posture(prs, cfg.sla, waivers)
+
+    console.print(
+        f"[bold]SLA Compliance:[/bold] {summary['sla_compliance_pct']}% | "
+        f"[red]Breached: {summary['breached']}[/red] | "
+        f"[yellow]At-Risk: {summary['at_risk']}[/yellow] | "
+        f"[green]On-Track/Met: {summary['on_track'] + summary['met']}[/green] | "
+        f"Active Waivers: {summary['waivers_active']} ({summary['waivers_expiring_soon']} expiring soon)"
+    )
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(render_sla_markdown(summary, waivers), encoding="utf-8")
+        console.print(f"[green]Wrote SLA report to {markdown_out}[/green]")
+    if fail_on_breach and summary["breached"] > 0:
+        raise typer.Exit(code=2)
 
 
 if __name__ == "__main__":

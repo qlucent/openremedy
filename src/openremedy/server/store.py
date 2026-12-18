@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from openremedy.core.campaigns import compute_campaign_progress
+from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
 
 
 class JobStore:
@@ -90,6 +91,19 @@ class JobStore:
                     findings_remediated INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (campaign_id, repo_url)
+                );
+
+                CREATE TABLE IF NOT EXISTS waivers (
+                    id TEXT PRIMARY KEY,
+                    cve_or_rule_id TEXT NOT NULL,
+                    repo_url TEXT NOT NULL DEFAULT '',
+                    package_name TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL,
+                    approved_by TEXT NOT NULL,
+                    ticket_id TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -421,16 +435,61 @@ class JobStore:
             )
             return cur.rowcount > 0
 
+    def create_waiver(self, waiver: WaiverRecord) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO waivers (
+                    id, cve_or_rule_id, repo_url, package_name, reason,
+                    approved_by, ticket_id, expires_at, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    waiver.id,
+                    waiver.cve_or_rule_id,
+                    waiver.repo_url,
+                    waiver.package_name,
+                    waiver.reason,
+                    waiver.approved_by,
+                    waiver.ticket_id,
+                    waiver.expires_at,
+                    waiver.status,
+                    waiver.created_at,
+                ),
+            )
+        return self.get_waiver(waiver.id) or waiver.model_dump()
+
+    def get_waiver(self, waiver_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM waivers WHERE id = ?", (waiver_id,)).fetchone()
+        return _row_to_waiver(row) if row else None
+
+    def list_waivers(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM waivers ORDER BY expires_at ASC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_row_to_waiver(r) for r in rows]
+
+    def revoke_waiver(self, waiver_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE waivers SET status = 'revoked' WHERE id = ?", (waiver_id,)
+            )
+            return cur.rowcount > 0
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
                 "SELECT status, COUNT(*) AS cnt, SUM(vex_suppressed) AS vex FROM remediation_jobs GROUP BY status"
             ).fetchall()
             pr_rows = conn.execute(
-                "SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs"
+                "SELECT * FROM tracked_prs"
             ).fetchall()
         campaigns = self.list_campaigns(limit=200)
-        return _aggregate_metrics(job_rows, pr_rows, campaigns)
+        waivers = [WaiverRecord.model_validate(w) for w in self.list_waivers(limit=500)]
+        prs = [_row_to_pr(r) for r in pr_rows]
+        return _aggregate_metrics(job_rows, pr_rows, campaigns, prs, waivers)
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
@@ -514,6 +573,15 @@ def _row_to_campaign_target(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]
         "findings_remediated": int(raw.get("findings_remediated") or 0),
         "updated_at": raw.get("updated_at", ""),
     }
+
+
+def _row_to_waiver(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    rec = WaiverRecord.model_validate(raw)
+    out = rec.model_dump()
+    out["effective_status"] = rec.effective_status().value
+    out["days_until_expiry"] = rec.days_until_expiry()
+    return out
 
 
 class PostgresJobStore:
@@ -613,6 +681,22 @@ class PostgresJobStore:
                         findings_remediated INTEGER NOT NULL DEFAULT 0,
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (campaign_id, repo_url)
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS waivers (
+                        id TEXT PRIMARY KEY,
+                        cve_or_rule_id TEXT NOT NULL,
+                        repo_url TEXT NOT NULL DEFAULT '',
+                        package_name TEXT NOT NULL DEFAULT '',
+                        reason TEXT NOT NULL,
+                        approved_by TEXT NOT NULL,
+                        ticket_id TEXT NOT NULL DEFAULT '',
+                        expires_at TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL
                     );
                     """
                 )
@@ -958,16 +1042,67 @@ class PostgresJobStore:
             conn.commit()
             return updated
 
+    def create_waiver(self, waiver: WaiverRecord) -> dict[str, Any]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO waivers (
+                        id, cve_or_rule_id, repo_url, package_name, reason,
+                        approved_by, ticket_id, expires_at, status, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE SET
+                        reason = EXCLUDED.reason,
+                        expires_at = EXCLUDED.expires_at,
+                        status = EXCLUDED.status
+                    """,
+                    (
+                        waiver.id,
+                        waiver.cve_or_rule_id,
+                        waiver.repo_url,
+                        waiver.package_name,
+                        waiver.reason,
+                        waiver.approved_by,
+                        waiver.ticket_id,
+                        waiver.expires_at,
+                        waiver.status,
+                        waiver.created_at,
+                    ),
+                )
+            conn.commit()
+        return self.get_waiver(waiver.id) or waiver.model_dump()
+
+    def get_waiver(self, waiver_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM waivers WHERE id = %s", (waiver_id,))
+            row = cur.fetchone()
+        return _row_to_waiver(row) if row else None
+
+    def list_waivers(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM waivers ORDER BY expires_at ASC LIMIT %s", (limit,))
+            return [_row_to_waiver(r) for r in cur.fetchall()]
+
+    def revoke_waiver(self, waiver_id: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE waivers SET status = 'revoked' WHERE id = %s", (waiver_id,))
+                ok = cur.rowcount > 0
+            conn.commit()
+            return ok
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT status, COUNT(*) AS cnt, SUM(vex_suppressed) AS vex FROM remediation_jobs GROUP BY status"
             )
             job_rows = cur.fetchall()
-            cur.execute("SELECT outcome, opened_at, closed_at, risk_level, draft FROM tracked_prs")
+            cur.execute("SELECT * FROM tracked_prs")
             pr_rows = cur.fetchall()
         campaigns = self.list_campaigns(limit=200)
-        return _aggregate_metrics(job_rows, pr_rows, campaigns)
+        waivers = [WaiverRecord.model_validate(w) for w in self.list_waivers(limit=500)]
+        prs = [_row_to_pr(r) for r in pr_rows]
+        return _aggregate_metrics(job_rows, pr_rows, campaigns, prs, waivers)
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
@@ -977,6 +1112,8 @@ def _aggregate_metrics(
     job_rows: list[Any],
     pr_rows: list[Any],
     campaigns: list[dict[str, Any]] | None = None,
+    prs_hydrated: list[dict[str, Any]] | None = None,
+    waivers: list[WaiverRecord] | None = None,
 ) -> dict[str, Any]:
     jobs_by_status = {r["status"]: int(r["cnt"]) for r in job_rows}
     vex_total = sum(int(r["vex"] or 0) for r in job_rows)
@@ -1006,6 +1143,7 @@ def _aggregate_metrics(
     active_camps = sum(1 for c in camp_list if str(c.get("status", "")).lower() == "active")
     burndown_vals = [float((c.get("progress") or {}).get("burndown_pct", 0.0)) for c in camp_list]
     avg_burndown = round(sum(burndown_vals) / len(burndown_vals), 1) if burndown_vals else 0.0
+    sla = summarize_sla_posture(prs_hydrated or [], SlaPolicy(), waivers or [])
     return {
         "jobs_total": sum(jobs_by_status.values()),
         "jobs_by_status": jobs_by_status,
@@ -1020,6 +1158,11 @@ def _aggregate_metrics(
         "campaigns_total": len(camp_list),
         "campaigns_active": active_camps,
         "campaign_burndown_avg_pct": avg_burndown,
+        "sla_compliance_pct": sla["sla_compliance_pct"],
+        "sla_breached": sla["breached"],
+        "sla_at_risk": sla["at_risk"],
+        "waivers_active": sla["waivers_active"],
+        "waivers_expiring_soon": sla["waivers_expiring_soon"],
     }
 
 
@@ -1052,6 +1195,15 @@ def _format_prometheus(m: dict[str, Any]) -> str:
         "# HELP openremedy_campaign_burndown_avg_pct Average org-wide remediation burn-down percent across campaigns",
         "# TYPE openremedy_campaign_burndown_avg_pct gauge",
         f"openremedy_campaign_burndown_avg_pct {m.get('campaign_burndown_avg_pct', 0.0)}",
+        "# HELP openremedy_sla_breached_total Tracked remediation PRs currently breaching SLA",
+        "# TYPE openremedy_sla_breached_total gauge",
+        f"openremedy_sla_breached_total {m.get('sla_breached', 0)}",
+        "# HELP openremedy_waivers_active Currently active time-bound vulnerability waivers",
+        "# TYPE openremedy_waivers_active gauge",
+        f"openremedy_waivers_active {m.get('waivers_active', 0)}",
+        "# HELP openremedy_waivers_expiring_soon Active waivers expiring within warning window",
+        "# TYPE openremedy_waivers_expiring_soon gauge",
+        f"openremedy_waivers_expiring_soon {m.get('waivers_expiring_soon', 0)}",
     ])
     return "\n".join(lines) + "\n"
 

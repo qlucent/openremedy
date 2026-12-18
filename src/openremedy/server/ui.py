@@ -33,11 +33,17 @@ def render_dashboard_html(
     prs: list[dict[str, Any]],
     max_open_prs_per_repo: int = 3,
     campaigns: list[dict[str, Any]] | None = None,
+    waivers: list[dict[str, Any]] | None = None,
+    sla_summary: dict[str, Any] | None = None,
 ) -> str:
     esc = html.escape
     campaign_list = campaigns or []
+    waiver_list = waivers or []
+    sla_data = sla_summary or {}
     campaign_cards_html = _render_campaign_cards(campaign_list, esc)
+    sla_waivers_html = _render_sla_waivers_view(sla_data, waiver_list, esc)
     active_campaigns_count = sum(1 for c in campaign_list if str(c.get("status", "")).lower() == "active")
+    sla_breached_count = int(sla_data.get("breached") or metrics.get("sla_breached") or 0)
 
     risk_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     dom_counts = {"package": 0, "container": 0, "code": 0, "iac": 0}
@@ -579,6 +585,10 @@ def render_dashboard_html(
         <span class="nav-left"><span class="nav-dot"></span>Fleet Campaigns</span>
         <span class="nav-badge {'good' if active_campaigns_count else ''}">{len(campaign_list)}</span>
       </button>
+      <button class="nav-item" type="button" data-nav="sla" onclick="showView('sla')">
+        <span class="nav-left"><span class="nav-dot"></span>SLA &amp; Waivers</span>
+        <span class="nav-badge {'crit' if sla_breached_count else 'good'}">{sla_breached_count if sla_breached_count else len(waiver_list)}</span>
+      </button>
     </div>
 
     <div class="sb-group">
@@ -896,7 +906,13 @@ def render_dashboard_html(
         {campaign_cards_html}
       </section>
 
-      <!-- VIEW 5: POLICY & SAFETY GUARDRAILS -->
+      <!-- VIEW 5: SLA & TIME-BOUND WAIVERS -->
+      <section id="view-sla" class="view-section">
+        <div id="sla-toast" class="muted-txt" style="margin-bottom:0.75rem;font-weight:600;color:var(--blue);"></div>
+        {sla_waivers_html}
+      </section>
+
+      <!-- VIEW 6: POLICY & SAFETY GUARDRAILS -->
       <section id="view-guardrails" class="view-section">
         <div class="guard-grid">
           <div class="guard-card">
@@ -957,8 +973,26 @@ def render_dashboard_html(
       prs: ['Pull Requests & Blast Radius Explorer', 'Click any PR to inspect dependency conflicts, code call-sites, runtime warnings, blind spots & merge checklist'],
       jobs: ['Jobs & Remediation Pipelines', 'Asynchronous remediation runs queued via GitHub/GitLab webhooks, CI workflows, or API'],
       campaigns: ['Fleet Remediation Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers, and org-wide CVE burn-down tracking'],
+      sla: ['SLA Compliance & Time-Bound Waivers', 'Policy-driven remediation deadlines (KEV 3d · Crit 7d · High 30d · Med 90d) and auditable expiring waivers'],
       guardrails: ['Safety Guardrails & Policy', 'Defense-in-depth controls enforced prior to opening any automated remediation pull request'],
     }};
+
+    async function revokeWaiver(waiverId) {{
+      const toast = document.getElementById('sla-toast');
+      if (toast) toast.textContent = 'Revoking waiver ' + waiverId + '...';
+      try {{
+        const res = await fetch('/api/v1/waivers/' + encodeURIComponent(waiverId) + '/revoke', {{ method: 'POST' }});
+        if (!res.ok) {{
+          const data = await res.json();
+          if (toast) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Failed: ' + (data.detail || res.status); }}
+          return;
+        }}
+        if (toast) {{ toast.style.color = '#15803d'; toast.textContent = 'Waiver ' + waiverId + ' revoked. Refreshing...'; }}
+        setTimeout(() => location.reload(), 600);
+      }} catch (err) {{
+        if (toast) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Network error: ' + String(err); }}
+      }}
+    }}
 
     async function campaignAction(campId, action) {{
       const toast = document.getElementById('camp-toast');
@@ -1537,3 +1571,92 @@ def _render_campaign_cards(campaigns: list[dict[str, Any]], esc: Any) -> str:
             f"</div>"
         )
     return "\n".join(cards)
+
+
+def _render_sla_waivers_view(
+    sla: dict[str, Any],
+    waivers: list[dict[str, Any]],
+    esc: Any,
+) -> str:
+    comp = float(sla.get("sla_compliance_pct", 100.0))
+    breached = int(sla.get("breached", 0))
+    at_risk = int(sla.get("at_risk", 0))
+    waived = int(sla.get("waived", 0))
+    active_w = int(sla.get("waivers_active", 0))
+    exp_soon = int(sla.get("waivers_expiring_soon", 0))
+
+    sla_rows: list[str] = []
+    for item in (sla.get("items") or [])[:30]:
+        st = str(item.get("sla_state") or "on_track").lower()
+        st_cls = {
+            "breached": "risk-critical",
+            "at_risk": "risk-high",
+            "waiver_expiring_soon": "partial",
+            "waived": "draft",
+            "met": "healthy",
+            "on_track": "healthy",
+        }.get(st, "muted")
+        days = float(item.get("days_remaining", 0.0))
+        days_lbl = f"{abs(days):.1f}d overdue" if days < 0 else f"{days:.1f}d left"
+        sla_rows.append(
+            f"<tr>"
+            f"<td><span class='mono code-chip'>{esc(str(item.get('fix_unit_id') or ''))}</span></td>"
+            f"<td>{esc(str(item.get('repo_url') or ''))}</td>"
+            f"<td><span class='tag muted'>{esc(str(item.get('severity') or 'medium').upper())}</span></td>"
+            f"<td><span class='tag {st_cls}'>{esc(st.replace('_', ' ').upper())}</span></td>"
+            f"<td class='mono'>{esc(days_lbl)}</td>"
+            f"<td class='mono'>{esc(str(item.get('due_at') or '')[:10])}</td>"
+            f"</tr>"
+        )
+    sla_tbody = "\n".join(sla_rows) or "<tr><td colspan='6' class='empty-row'>No tracked remediation deadlines yet.</td></tr>"
+
+    w_rows: list[str] = []
+    for w in waivers:
+        wid = str(w.get("id") or "")
+        st = str(w.get("effective_status") or w.get("status") or "active").lower()
+        st_cls = {"active": "healthy", "expired": "risk-critical", "revoked": "muted"}.get(st, "muted")
+        act_btn = (
+            f"<button class='link-btn' type='button' onclick=\"revokeWaiver('{esc(wid)}')\">Revoke</button>"
+            if st == "active"
+            else "<span class='muted-txt'>—</span>"
+        )
+        w_rows.append(
+            f"<tr>"
+            f"<td><span class='mono code-chip'>{esc(wid)}</span></td>"
+            f"<td><span class='mono'>{esc(str(w.get('cve_or_rule_id') or ''))}</span></td>"
+            f"<td>{esc(str(w.get('repo_url') or '*'))}</td>"
+            f"<td>{esc(str(w.get('approved_by') or ''))} <span class='muted-txt'>{esc(str(w.get('ticket_id') or ''))}</span></td>"
+            f"<td class='muted-txt'>{esc(str(w.get('reason') or ''))}</td>"
+            f"<td><span class='tag {st_cls}'>{esc(st.upper())}</span></td>"
+            f"<td class='mono'>{esc(str(w.get('expires_at') or '')[:10])}</td>"
+            f"<td style='text-align:right;'>{act_btn}</td>"
+            f"</tr>"
+        )
+    w_tbody = "\n".join(w_rows) or (
+        "<tr><td colspan='8' class='empty-row'>No waivers registered. Create one via "
+        "<code>openremedy waiver create</code> or <code>POST /api/v1/waivers</code>.</td></tr>"
+    )
+
+    return (
+        f"<div class='metric-grid' style='margin-bottom:1.15rem;'>"
+        f"  <div class='m-card'><div class='m-label'>SLA Compliance</div>"
+        f"    <div class='m-val {'crit' if breached else 'good'}'>{comp:.1f}%</div>"
+        f"    <div class='m-sub'>{breached} breached &middot; {at_risk} at-risk &middot; {waived} waived</div></div>"
+        f"  <div class='m-card'><div class='m-label'>Active Waivers</div>"
+        f"    <div class='m-val blue'>{active_w}</div>"
+        f"    <div class='m-sub'>{exp_soon} expiring within 7d &middot; expired waivers auto-resurface</div></div>"
+        f"  <div class='m-card'><div class='m-label'>Default Policy Windows</div>"
+        f"    <div class='m-val' style='font-size:1.05rem;margin-top:0.25rem;'>KEV 3d · Crit 7d · High 30d</div>"
+        f"    <div class='m-sub'>Configurable per repo via <code>openremedy.yaml</code> <code>sla:</code></div></div>"
+        f"</div>"
+        f"<div class='panel-card' style='margin-bottom:1.15rem;'>"
+        f"  <div class='panel-header'><h2>Remediation SLA Deadlines</h2><span class='panel-count'>{len(sla.get('items') or [])} TRACKED</span></div>"
+        f"  <table><thead><tr><th>FixUnit</th><th>Repository</th><th>Sev</th><th>SLA State</th><th>Countdown</th><th>Due Date</th></tr></thead>"
+        f"  <tbody>{sla_tbody}</tbody></table>"
+        f"</div>"
+        f"<div class='panel-card'>"
+        f"  <div class='panel-header'><h2>Auditable Time-Bound Waivers</h2><span class='panel-count'>{len(waivers)} TOTAL</span></div>"
+        f"  <table><thead><tr><th>ID</th><th>CVE / Rule</th><th>Scope</th><th>Approver &amp; Ticket</th><th>Justification</th><th>Status</th><th>Expires</th><th style='text-align:right;'>Action</th></tr></thead>"
+        f"  <tbody>{w_tbody}</tbody></table>"
+        f"</div>"
+    )

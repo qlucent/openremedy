@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from openremedy.core.models import ImpactRisk, Severity
 from openremedy.core.policy import DEFAULT_FORBIDDEN_FILES, PolicyConfig
+from openremedy.core.sla import SlaPolicy
 
 _SEMVER_RE = re.compile(r"^[v^~>=<\s]*(\d+)(?:\.(\d+))?(?:\.(\d+))?")
 
@@ -61,6 +62,12 @@ class OpenRemedyConfig(BaseModel):
     auto_assign_codeowners: bool = True
     ownership: OwnershipConfig = Field(default_factory=OwnershipConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+    sla: SlaPolicy = Field(default_factory=SlaPolicy)
+    waivers_file: str | None = None
+    rollup_low_risk: bool = False
+    rollup_max_packages: int = 15
+    dedup_root_cause: bool = False
+    runtime_context: str | None = None
 
     def should_draft_for_impact(self, risk: ImpactRisk) -> bool:
         """Return True when a PR's blast radius risk meets or exceeds `auto_draft_min_risk`."""
@@ -79,7 +86,10 @@ class OpenRemedyConfig(BaseModel):
         )
 
     def is_path_blocked(self, rel_path: str) -> bool:
-        norm = rel_path.replace("\\", "/").lstrip("./")
+        norm = rel_path.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.lstrip("/")
         return any(fnmatch.fnmatch(norm, pat) for pat in self.blocked_paths)
 
 
