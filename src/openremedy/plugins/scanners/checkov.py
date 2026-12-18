@@ -9,13 +9,42 @@ from typing import Any
 from openremedy.core.models import CodeLocation, Domain, Finding, Severity
 
 
+def _load_checkov_reports(text: str) -> list[dict[str, Any]]:
+    """Parse single dict, list of dicts, or concatenated multi-document Checkov JSON output."""
+    reports: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(text)
+    while idx < length:
+        while idx < length and text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            next_start = min(
+                (pos for pos in (text.find("{", idx + 1), text.find("[", idx + 1)) if pos != -1),
+                default=-1,
+            )
+            if next_start == -1:
+                break
+            idx = next_start
+            continue
+        if isinstance(obj, list):
+            reports.extend(item for item in obj if isinstance(item, dict))
+        elif isinstance(obj, dict):
+            reports.append(obj)
+        idx = end
+    return reports
+
+
 class CheckovScanner:
     name = "checkov"
 
     def ingest(self, source: Path, repo_url: str = "") -> list[Finding]:
-        raw = json.loads(source.read_text(encoding="utf-8"))
-        # Checkov outputs either a single dict or a list of dicts (one per IaC framework)
-        reports: list[dict[str, Any]] = raw if isinstance(raw, list) else [raw]
+        text = source.read_text(encoding="utf-8", errors="ignore")
+        reports = _load_checkov_reports(text)
         findings: list[Finding] = []
 
         for report in reports:

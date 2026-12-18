@@ -127,3 +127,16 @@ def test_atomic_co_upgrade_merges_urllib3_and_requests_and_clears_peer_conflict(
     assert impact.peer_conflicts == []
     assert impact.risk_level == ImpactRisk.HIGH  # major bump still HIGH (auto-draft), not CRITICAL conflict!
     assert any("Co-upgraded sibling `requests`" in v for v in impact.verified_checks)
+
+
+def test_checkov_scanner_parses_concatenated_multi_document_json(tmp_path: Path) -> None:
+    from openremedy.plugins.scanners.checkov import CheckovScanner
+
+    report = tmp_path / "checkov.json"
+    doc1 = '{"check_type": "kubernetes", "results": {"failed_checks": [{"check_id": "CKV_K8S_22", "file_path": "/release/k8s.yaml", "check_name": "readonly fs"}]}}'
+    doc2 = '[{"check_type": "terraform", "results": {"failed_checks": [{"check_id": "CKV_AWS_20", "file_path": "/terraform/main.tf", "check_name": "s3 acl"}]}}]'
+    report.write_text(doc1 + "\n" + doc2 + "\n", encoding="utf-8")
+
+    findings = CheckovScanner().ingest(report, repo_url="acme/polyglot")
+    assert len(findings) == 2
+    assert {f.rule_id for f in findings} == {"CKV_K8S_22", "CKV_AWS_20"}
