@@ -54,6 +54,7 @@ openremedy serve --host 127.0.0.1 --port 8080
 - **[Plug & Play Setup](getting-started.md)** — Install, run `openremedy init`, and wire GitHub Actions / GitLab CI / Harness CI.
 - **[Domains, Scanners & Formats](domains-and-scanners.md)** — Exact scanner formats and copy-paste commands for all 7 domains.
 - **[Remediation & Blast Radius](remediation-and-blast-radius.md)** — How fixes are generated, verified, policy-guarded, and risk-tiered.
+- **[Enterprise Plug & Play](enterprise-integrations.md)** — OCSF & YAML commercial scanner mappers (Wiz/Qualys/Tenable/Traceable/Akamai), Splunk/Datadog/Elastic/S3 sinks, OIDC RBAC + audit log, Teams/ServiceNow/PagerDuty, proxy/CA `doctor`, and zero-touch `discover` + `--shadow-mode`.
 - **[Enterprise Scale](fleet-campaigns.md)** — Fleet Campaigns, SLA & Time-Bound Waivers, Root-Cause Routing, Rollup PRs, and Runtime Exposure.
 - **[Control Plane UI & REST API](control-plane-ui.md)** — Live UI screenshots, webhooks, Bearer auth, and Prometheus metrics.
 - **[Local LLMs & Fine-Tuning](llm-and-finetuning.md)** — Running with Ollama/vLLM, Fix-Memory RAG, and LoRA SFT/DPO/RLVR exports.

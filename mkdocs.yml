@@ -47,6 +47,7 @@ nav:
   - Domains & Scanners: domains-and-scanners.md
   - Remediation & Blast Radius: remediation-and-blast-radius.md
   - Enterprise Scale:
+      - Enterprise Plug & Play: enterprise-integrations.md
       - Fleet Campaigns: fleet-campaigns.md
       - SLA & Time-Bound Waivers: sla-and-waivers.md
       - Runtime, Root-Cause & Rollup: runtime-exposure.md

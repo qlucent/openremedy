@@ -2,6 +2,17 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.1.0] - 2026-12-19
+
+### Added — Enterprise Plug-and-Play Integration Suite (6 Pillars)
+- **Universal Commercial Scanner Ingestion (`--ocsf`, `--mapper` + `--mapped-report`):** Native Open Cybersecurity Schema Framework (OCSF `2001`/`2002`) scanner plus zero-code declarative YAML field-mapper engine with ready-to-use templates for **Wiz**, **Qualys**, **Tenable**, **Traceable AI**, and **Akamai API Security** (`examples/mappers/`).
+- **Pluggable Enterprise Event Sinks (`sinks:` in `openremedy.yaml`, `--event-sink-url`, `--ndjson-sink`):** Secret-redacted **CloudEvents v1.0** and **OCSF** delivery to **Splunk HEC**, **Datadog Logs**, **Elasticsearch/OpenSearch**, **HMAC-SHA256 webhooks**, and date-partitioned NDJSON (`dt=YYYY-MM-DD/*.jsonl`) for S3/GCS/Snowflake/BigQuery.
+- **Enterprise OIDC Reverse-Proxy RBAC & Immutable Audit Trail (`GET /api/v1/audit`):** Three-tier role enforcement (`viewer`/`operator`/`admin`) via `X-Forwarded-Email`/`X-Forwarded-Groups` or Bearer tokens, backed by persistent `audit_events` tables in both SQLite and PostgreSQL.
+- **Enterprise ITSM & ChatOps Connectors:** Native **Microsoft Teams** Adaptive Cards v1.4, **ServiceNow Table API** (`incident`/`change_request`), and **PagerDuty Events API v2** alerting alongside Jira and Slack.
+- **Corporate Proxy, Custom Root CA & Pre-Flight Diagnostics (`network:` + `openremedy doctor`):** Declarative proxy, PEM CA bundle, and private package registry (`PIP_INDEX_URL`, `NPM_CONFIG_REGISTRY`, `GOPROXY`) propagation into verification sandboxes plus one-command environment diagnostics.
+- **Zero-Touch Org Onboarding & Shadow Rollout Mode (`openremedy discover`, `--shadow-mode`, `--shadow-report`):** Auto-discover GitHub Orgs or GitLab Groups into Wave-0 canary `fleet-campaign.yaml` manifests, and run audit-only `--shadow-mode` (0 PRs opened, 0 remote writes) producing executive Markdown readiness reports.
+- **First-Class 8-Domain Control Plane & Live Docs:** Promoted `cloud`, `api`, `cicd`, and `secrets` to first-class domains with native **Prowler** (`--prowler`) and **Spectral** (`--spectral`) scanners, `openremedy init`, `--reports-dir` auto-format detection, and MkDocs Material documentation deployed to GitHub Pages.
+
 ## [2.0.0] - 2026-12-18
 
 ### Added — Enterprise Scale, Supply Chain & Ecosystem Breadth

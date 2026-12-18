@@ -109,7 +109,13 @@ def test_dispatch_notifications_noop_when_unconfigured() -> None:
         recommended_strategy=FixStrategy.DETERMINISTIC_BUMP,
     )
     res = dispatch_notifications([RemediationOutcome(fix_unit=unit, status="dry_run_verified")], repo_url="acme/app")
-    assert res == {"jira_issues": [], "slack_sent": False}
+    assert res == {
+        "jira_issues": [],
+        "servicenow_tickets": [],
+        "slack_sent": False,
+        "teams_sent": False,
+        "pagerduty_alerts": [],
+    }
 
 
 def test_sync_feedback_writes_openvex_for_rejected_prs(tmp_path: Path) -> None:
