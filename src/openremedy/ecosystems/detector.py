@@ -33,7 +33,11 @@ def detect_ecosystem(workspace_dir: Path) -> dict[str, Any]:
     for profile in load_builtin_profiles():
         for detector in profile.get("detectors", []):
             marker = detector.get("file")
-            if marker and (workspace_dir / marker).exists():
+            glob_pat = detector.get("glob")
+            matched = bool(marker and (workspace_dir / marker).exists()) or bool(
+                glob_pat and any(workspace_dir.glob(glob_pat))
+            )
+            if matched:
                 return {
                     "name": profile["name"],
                     "tool": detector.get("tool", profile["name"]),

@@ -1,0 +1,10 @@
+name: dotnet
+detectors:
+  - glob: "*.csproj"
+    tool: dotnet
+    image: mcr.microsoft.com/dotnet/sdk:8.0
+    lockfile_sync_cmd: "dotnet restore"
+    build_cmd: "dotnet build --no-restore"
+    test_cmd: "dotnet test --no-build"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."

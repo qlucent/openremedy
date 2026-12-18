@@ -1,0 +1,10 @@
+name: rust
+detectors:
+  - file: Cargo.toml
+    tool: cargo
+    image: rust:1.82-slim
+    lockfile_sync_cmd: "cargo generate-lockfile"
+    build_cmd: "cargo check"
+    test_cmd: "cargo test"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."

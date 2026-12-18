@@ -143,6 +143,46 @@ class DeterministicBumpFixer:
                         file_updated[rel_posix] = _bump_pom_xml(current, pkg, old_ver, new_ver)
                 elif lower_name == "go.mod":
                     file_updated[rel_posix] = _bump_go_mod(current, pkg, new_ver)
+                elif lower_name in {"build.gradle", "build.gradle.kts"}:
+                    file_updated[rel_posix] = _bump_gradle(current, pkg, new_ver)
+                elif lower_name == "gradle.lockfile":
+                    for cand in ("build.gradle", "build.gradle.kts"):
+                        sib = (Path(rel_posix).parent / cand).as_posix().lstrip("./")
+                        sib_content = _get_content(sib)
+                        if sib_content is not None:
+                            file_updated[sib] = _bump_gradle(sib_content, pkg, new_ver)
+                            break
+                elif lower_name == "cargo.toml":
+                    file_updated[rel_posix] = _bump_cargo_toml(current, pkg, new_ver)
+                elif lower_name == "cargo.lock":
+                    sib = (Path(rel_posix).parent / "Cargo.toml").as_posix().lstrip("./")
+                    sib_content = _get_content(sib)
+                    if sib_content is not None:
+                        file_updated[sib] = _bump_cargo_toml(sib_content, pkg, new_ver)
+                elif lower_name == "gemfile":
+                    file_updated[rel_posix] = _bump_gemfile(current, pkg, new_ver)
+                elif lower_name == "gemfile.lock":
+                    sib = (Path(rel_posix).parent / "Gemfile").as_posix().lstrip("./")
+                    sib_content = _get_content(sib)
+                    if sib_content is not None:
+                        file_updated[sib] = _bump_gemfile(sib_content, pkg, new_ver)
+                elif lower_name == "composer.json":
+                    file_updated[rel_posix] = _bump_composer_json(current, pkg, new_ver)
+                elif lower_name == "composer.lock":
+                    sib = (Path(rel_posix).parent / "composer.json").as_posix().lstrip("./")
+                    sib_content = _get_content(sib)
+                    if sib_content is not None:
+                        file_updated[sib] = _bump_composer_json(sib_content, pkg, new_ver)
+                elif lower_name.endswith(".csproj"):
+                    file_updated[rel_posix] = _bump_csproj(current, pkg, new_ver)
+                elif lower_name == "packages.lock.json":
+                    parent_dir = workspace_dir / Path(rel_posix).parent
+                    for csproj in sorted(parent_dir.glob("*.csproj")):
+                        sib = csproj.relative_to(workspace_dir).as_posix()
+                        sib_content = _get_content(sib)
+                        if sib_content is not None:
+                            file_updated[sib] = _bump_csproj(sib_content, pkg, new_ver)
+                            break
 
         for rel_posix, original in file_originals.items():
             updated = file_updated[rel_posix]
@@ -183,12 +223,25 @@ def _guess_manifest(workspace_dir: Path, ecosystem: str | None) -> str | None:
         "node": ["package.json"],
         "maven": ["pom.xml"],
         "pom": ["pom.xml"],
+        "gradle": ["build.gradle", "build.gradle.kts"],
         "gomod": ["go.mod"],
         "go": ["go.mod"],
-    }.get((ecosystem or "").lower(), ["requirements.txt", "package.json", "pom.xml", "go.mod"])
+        "cargo": ["Cargo.toml"],
+        "rust": ["Cargo.toml"],
+        "bundler": ["Gemfile"],
+        "ruby": ["Gemfile"],
+        "composer": ["composer.json"],
+        "php": ["composer.json"],
+    }.get(
+        (ecosystem or "").lower(),
+        ["requirements.txt", "package.json", "pom.xml", "build.gradle", "go.mod", "Cargo.toml", "Gemfile", "composer.json"],
+    )
     for rel in candidates:
         if (workspace_dir / rel).exists():
             return rel
+    if (ecosystem or "").lower() in {"nuget", "dotnet", "csharp", ""}:
+        for csproj in sorted(workspace_dir.glob("*.csproj")):
+            return csproj.name
     return None
 
 
@@ -436,3 +489,101 @@ def _bump_go_mod(content: str, package: str, fixed_version: str) -> str:
         return updated
     sep = "" if (not content or content.endswith("\n")) else "\n"
     return f"{content}{sep}require {package} {ver}\n"
+
+
+def _bump_gradle(content: str, package: str, fixed_version: str) -> str:
+    """Bump Gradle dependency declarations like implementation 'group:artifact:1.2.3'."""
+    pattern = re.compile(
+        rf"""(["']{re.escape(package)}:)([^"':\s]+)(["'])""",
+    )
+    updated, count = pattern.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if count > 0:
+        return updated
+    # Also support map syntax: group: 'g', name: 'a', version: '1.2.3'
+    parts = package.split(":")
+    if len(parts) == 2:
+        group_id, artifact_id = parts
+        map_pat = re.compile(
+            rf"""(group\s*:\s*["']{re.escape(group_id)}["']\s*,\s*name\s*:\s*["']{re.escape(artifact_id)}["']\s*,\s*version\s*:\s*["'])([^"']+)(["'])"""
+        )
+        updated, m_count = map_pat.subn(rf"\g<1>{fixed_version}\g<3>", content)
+        if m_count > 0:
+            return updated
+    return content
+
+
+def _bump_cargo_toml(content: str, package: str, fixed_version: str) -> str:
+    """Bump Rust Cargo.toml string or inline-table dependency pins."""
+    simple = re.compile(
+        rf"""^(\s*{re.escape(package)}\s*=\s*["'][\^~>=<]*)([^"']+)(["'])""",
+        flags=re.MULTILINE,
+    )
+    updated, count = simple.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if count > 0:
+        return updated
+    inline_tbl = re.compile(
+        rf"""^(\s*{re.escape(package)}\s*=\s*\{{[^}}]*\bversion\s*=\s*["'][\^~>=<]*)([^"']+)(["'])""",
+        flags=re.MULTILINE,
+    )
+    updated, t_count = inline_tbl.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if t_count > 0:
+        return updated
+    return content
+
+
+def _bump_gemfile(content: str, package: str, fixed_version: str) -> str:
+    """Bump Ruby Gemfile dependency constraints like `gem 'rails', '~> 6.1.0'`."""
+    pattern = re.compile(
+        rf"""^(\s*gem\s+["']{re.escape(package)}["']\s*,\s*["'](?:~>|>=|==)?\s*)([^"']+)(["'])""",
+        flags=re.MULTILINE,
+    )
+    updated, count = pattern.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if count > 0:
+        return updated
+    # Unpinned gem line: `gem 'rack'` -> `gem 'rack', '>= <fixed_version>'`
+    unpinned = re.compile(
+        rf"""^(\s*gem\s+["']{re.escape(package)}["'])\s*$""",
+        flags=re.MULTILINE,
+    )
+    updated, u_count = unpinned.subn(rf"\g<1>, '>= {fixed_version}'", content)
+    if u_count > 0:
+        return updated
+    return content
+
+
+def _bump_composer_json(content: str, package: str, fixed_version: str) -> str:
+    """Bump PHP composer.json require / require-dev constraints."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+
+    changed = False
+    for section in ("require", "require-dev"):
+        deps = data.get(section)
+        if isinstance(deps, dict) and package in deps:
+            prefix = "^" if str(deps[package]).startswith("^") else ""
+            deps[package] = f"{prefix}{fixed_version}"
+            changed = True
+    if not changed:
+        return content
+    return json.dumps(data, indent=2) + "\n"
+
+
+def _bump_csproj(content: str, package: str, fixed_version: str) -> str:
+    """Bump .NET PackageReference Version inside a .csproj file."""
+    pat1 = re.compile(
+        rf"""(<PackageReference\b[^>]*\bInclude=["']{re.escape(package)}["'][^>]*\bVersion=["'])([^"']+)(["'])""",
+        flags=re.IGNORECASE,
+    )
+    updated, count = pat1.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if count > 0:
+        return updated
+    pat2 = re.compile(
+        rf"""(<PackageReference\b[^>]*\bVersion=["'])([^"']+)(["'][^>]*\bInclude=["']{re.escape(package)}["'])""",
+        flags=re.IGNORECASE,
+    )
+    updated, c2 = pat2.subn(rf"\g<1>{fixed_version}\g<3>", content)
+    if c2 > 0:
+        return updated
+    return content

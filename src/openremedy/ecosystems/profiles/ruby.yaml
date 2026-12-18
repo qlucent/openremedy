@@ -1,0 +1,10 @@
+name: ruby
+detectors:
+  - file: Gemfile
+    tool: bundler
+    image: ruby:3.3-slim
+    lockfile_sync_cmd: "bundle lock --update"
+    build_cmd: "bundle check"
+    test_cmd: "bundle exec rspec"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."

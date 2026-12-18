@@ -1,0 +1,10 @@
+name: php
+detectors:
+  - file: composer.json
+    tool: composer
+    image: composer:2
+    lockfile_sync_cmd: "composer update --no-install --no-interaction"
+    build_cmd: "composer validate --no-check-publish"
+    test_cmd: "vendor/bin/phpunit"
+rescan_commands:
+  package: "trivy fs --format json --scanners vuln --exit-code 1 ."
