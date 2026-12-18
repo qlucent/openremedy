@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -24,11 +25,13 @@ class LocalSandbox:
         timeout_seconds: int = 300,
         run_rescan: bool = False,
         run_commands: bool = True,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.policy_guard = policy_guard or PatchPolicyGuard()
         self.timeout_seconds = timeout_seconds
         self.run_rescan = run_rescan
         self.run_commands = run_commands
+        self.extra_env = dict(extra_env or {})
 
     def verify(
         self,
@@ -71,7 +74,7 @@ class LocalSandbox:
             build_cmd = ecosystem_profile.get("build_cmd")
             test_cmd = ecosystem_profile.get("test_cmd")
 
-            build_ok, build_out = _run_cmd(build_cmd, temp_ws, self.timeout_seconds)
+            build_ok, build_out = _run_cmd(build_cmd, temp_ws, self.timeout_seconds, extra_env=self.extra_env)
             if not build_ok:
                 return VerificationResult(
                     passed=False,
@@ -81,7 +84,7 @@ class LocalSandbox:
                     duration_seconds=round(time.monotonic() - start, 2),
                 )
 
-            tests_ok, test_out = _run_cmd(test_cmd, temp_ws, self.timeout_seconds)
+            tests_ok, test_out = _run_cmd(test_cmd, temp_ws, self.timeout_seconds, extra_env=self.extra_env)
             if not tests_ok:
                 return VerificationResult(
                     passed=False,
@@ -97,7 +100,7 @@ class LocalSandbox:
             rescan_out = ""
             if self.run_rescan:
                 rescan_cmd = ecosystem_profile.get("rescan_commands", {}).get(fix_unit.domain.value)
-                rescan_ok, rescan_out = _run_cmd(rescan_cmd, temp_ws, self.timeout_seconds)
+                rescan_ok, rescan_out = _run_cmd(rescan_cmd, temp_ws, self.timeout_seconds, extra_env=self.extra_env)
 
             return VerificationResult(
                 passed=build_ok and tests_ok and rescan_ok,
@@ -119,9 +122,17 @@ def apply_edits(workspace_dir: Path, patch: PatchProposal) -> None:
         target.write_text(edit.new_content, encoding="utf-8")
 
 
-def _run_cmd(cmd: str | None, cwd: Path, timeout: int) -> tuple[bool, str]:
+def _run_cmd(
+    cmd: str | None,
+    cwd: Path,
+    timeout: int,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[bool, str]:
     if not cmd:
         return True, "(no command configured; skipped)"
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
     try:
         proc = subprocess.run(
             cmd,
@@ -130,6 +141,7 @@ def _run_cmd(cmd: str | None, cwd: Path, timeout: int) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:

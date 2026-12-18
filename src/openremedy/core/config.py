@@ -51,6 +51,55 @@ class NotificationsConfig(BaseModel):
     pagerduty_routing_key_env: str = "PAGERDUTY_ROUTING_KEY"
 
 
+class NetworkConfig(BaseModel):
+    """Corporate proxy, custom Root CA bundle, and private package registry settings."""
+
+    http_proxy: str | None = None
+    https_proxy: str | None = None
+    no_proxy: str | None = None
+    ca_bundle_path: str | None = None
+    private_registries: dict[str, str] = Field(default_factory=dict)
+
+    def to_env_dict(self) -> dict[str, str]:
+        """Translate network/proxy/CA settings into standard cross-language environment variables."""
+        env: dict[str, str] = {}
+        if self.http_proxy:
+            env["HTTP_PROXY"] = self.http_proxy
+            env["http_proxy"] = self.http_proxy
+        if self.https_proxy:
+            env["HTTPS_PROXY"] = self.https_proxy
+            env["https_proxy"] = self.https_proxy
+        if self.no_proxy:
+            env["NO_PROXY"] = self.no_proxy
+            env["no_proxy"] = self.no_proxy
+        if self.ca_bundle_path:
+            env["SSL_CERT_FILE"] = self.ca_bundle_path
+            env["REQUESTS_CA_BUNDLE"] = self.ca_bundle_path
+            env["CURL_CA_BUNDLE"] = self.ca_bundle_path
+            env["NODE_EXTRA_CA_CERTS"] = self.ca_bundle_path
+        reg_map = {
+            "pypi_index_url": "PIP_INDEX_URL",
+            "npm_registry": "NPM_CONFIG_REGISTRY",
+            "goproxy": "GOPROXY",
+            "nuget_source": "NUGET_SOURCE",
+        }
+        for key, value in self.private_registries.items():
+            if not value:
+                continue
+            env_name = reg_map.get(key.lower(), key.upper())
+            env[env_name] = value
+        return env
+
+    def apply_to_process(self) -> dict[str, str]:
+        """Apply configured network env vars into the current process (without clobbering unset keys)."""
+        import os
+
+        applied = self.to_env_dict()
+        for k, v in applied.items():
+            os.environ[k] = v
+        return applied
+
+
 class OpenRemedyConfig(BaseModel):
     """Declarative Policy-as-Code schema loaded from `openremedy.yaml`."""
 
@@ -76,6 +125,7 @@ class OpenRemedyConfig(BaseModel):
     dedup_root_cause: bool = False
     runtime_context: str | None = None
     sinks: list[EventSinkConfig] = Field(default_factory=list)
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
 
     def should_draft_for_impact(self, risk: ImpactRisk) -> bool:
         """Return True when a PR's blast radius risk meets or exceeds `auto_draft_min_risk`."""

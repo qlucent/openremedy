@@ -530,8 +530,13 @@ def remediate(
 
             poc_provider = LLMPoCGenerator(llm=llm, model=llm_model)
 
+    policy_cfg.network.apply_to_process()
     policy_guard = PatchPolicyGuard(policy_cfg.to_policy_config())
-    verifier = DockerSandbox(policy_guard=policy_guard) if sandbox == "docker" else LocalSandbox(policy_guard=policy_guard)
+    verifier = (
+        DockerSandbox(policy_guard=policy_guard)
+        if sandbox == "docker"
+        else LocalSandbox(policy_guard=policy_guard, extra_env=policy_cfg.network.to_env_dict())
+    )
     if not dry_run and github_repo:
         scm = GitHubSCM(repo=github_repo, api_base_url=github_api_url)
     elif not dry_run and gitlab_project:
@@ -1513,6 +1518,41 @@ def root_cause_cmd(
         markdown_out.parent.mkdir(parents=True, exist_ok=True)
         markdown_out.write_text(render_root_cause_markdown(rc), encoding="utf-8")
         console.print(f"[green]Wrote root-cause report to {markdown_out}[/green]")
+
+
+@app.command("doctor")
+def doctor_cmd(
+    repo: Path = typer.Option(Path("."), "--repo", help="Workspace directory to inspect"),
+    config: Path | None = typer.Option(None, "--config", help="Optional path to openremedy.yaml"),
+    llm_base_url: str | None = typer.Option(None, "--llm-base-url", help="Optional OpenAI-compatible LLM URL to probe"),
+    json_out: Path | None = typer.Option(None, "--json-out", help="Optional path to save machine-readable diagnostics"),
+) -> None:
+    """Run enterprise pre-flight checks (Python, config, corporate proxy/CA, Git/SCM, toolchains, scanners, LLM)."""
+    import json as _json
+
+    from openremedy.core.doctor import run_doctor_checks
+
+    report = run_doctor_checks(repo, config_path=config, llm_base_url=llm_base_url)
+    table = Table(title="OpenRemedy Pre-Flight Doctor")
+    table.add_column("Category", style="cyan")
+    table.add_column("Check")
+    table.add_column("Status")
+    table.add_column("Details")
+    for c in report.checks:
+        color = {"ok": "green", "warn": "yellow", "fail": "red"}.get(c.status, "white")
+        detail = c.detail if not c.remediation else f"{c.detail}\nTip: {c.remediation}"
+        table.add_row(c.category, c.name, f"[{color}]{c.status.upper()}[/{color}]", detail)
+    console.print(table)
+    console.print(
+        f"[bold]Summary:[/bold] {report.ok_count} OK, {report.warn_count} WARN, {report.fail_count} FAIL "
+        f"-> {'[green]READY[/green]' if report.ready else '[red]BLOCKED[/red]'}"
+    )
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(_json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+        console.print(f"[green]Wrote doctor report to {json_out}[/green]")
+    if not report.ready:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
