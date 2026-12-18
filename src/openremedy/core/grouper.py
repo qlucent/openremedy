@@ -38,8 +38,19 @@ def _is_k8s_or_tf_finding(f: Finding, norm_file: str) -> bool:
     low_rule = (f.rule_id or "").lower()
     if low_file.endswith(".tf"):
         return True
+    if ".github/workflows/" in low_file and low_file.endswith((".yaml", ".yml")):
+        return True
+    fname = Path(low_file).name
+    if fname.startswith(("openapi", "swagger")) and low_file.endswith((".yaml", ".yml", ".json")):
+        return True
+    if fname.startswith("values") and low_file.endswith((".yaml", ".yml")):
+        return True
     return low_file.endswith((".yaml", ".yml")) and (
-        "kubernetes" in low_rule or "k8s" in low_rule or low_rule.startswith(("ckv_k8s_", "ksv"))
+        "kubernetes" in low_rule
+        or "k8s" in low_rule
+        or "github-actions" in low_rule
+        or "openapi" in low_rule
+        or low_rule.startswith(("ckv_k8s_", "ckv_gha_", "ckv2_gha_", "ckv_openapi_", "ksv"))
     )
 
 

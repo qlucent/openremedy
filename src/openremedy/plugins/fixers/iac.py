@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -336,8 +337,16 @@ class IaCHardeningFixer:
 
             original = full_path.read_text(encoding="utf-8", errors="ignore")
             suffix = full_path.suffix.lower()
+            norm_rel = Path(rel_path).as_posix().lower()
+            fname = full_path.name.lower()
 
-            if suffix in {".yaml", ".yml"}:
+            if ".github/workflows/" in norm_rel and suffix in {".yaml", ".yml"}:
+                updated, reasons = _harden_github_actions_workflow(original, rule_ids)
+            elif fname.startswith(("openapi", "swagger")) and suffix in {".yaml", ".yml", ".json"}:
+                updated, reasons = _harden_openapi_spec(original, rule_ids, is_json=(suffix == ".json"))
+            elif fname.startswith("values") and suffix in {".yaml", ".yml"}:
+                updated, reasons = _harden_helm_values(original, rule_ids)
+            elif suffix in {".yaml", ".yml"}:
                 updated, reasons = _harden_kubernetes_yaml(original, rule_ids)
             elif suffix == ".tf":
                 updated, reasons = _harden_terraform_hcl(original, rule_ids)
@@ -741,3 +750,207 @@ def _harden_k8s_container(
         if rule_ids & {"CKV_K8S_9"} and "readinessProbe" not in container:
             container["readinessProbe"] = copy.deepcopy(probe)
             note("Added container readinessProbe")
+
+
+def _load_single_yaml_doc(content: str) -> tuple[Any, Any, str]:
+    """Load single YAML document using ruamel.yaml (comment-preserving) or PyYAML fallback."""
+    leading_comments = ""
+    m_head = re.match(r"^((?:[ \t]*#[^\n]*\r?\n|[ \t]*\r?\n)+)", content)
+    if m_head:
+        leading_comments = m_head.group(1)
+
+    if _RuamelYAML is not None:
+        try:
+            ryaml = _RuamelYAML(typ="rt")
+            ryaml.preserve_quotes = True
+            ryaml.width = 4096
+            return ryaml, ryaml.load(content), ""
+        except Exception:
+            pass
+    try:
+        return None, yaml.safe_load(content), leading_comments
+    except yaml.YAMLError:
+        return None, None, ""
+
+
+def _dump_single_yaml_doc(ryaml: Any, doc: Any, leading_comments: str = "") -> str:
+    if ryaml is not None:
+        buf = io.StringIO()
+        ryaml.dump(doc, buf)
+        return buf.getvalue()
+    dumped = yaml.dump(doc, Dumper=_NoAliasSafeDumper, sort_keys=False)
+    # Restore GitHub Actions `on:` key if PyYAML YAML 1.1 loader parsed it as boolean `True`
+    dumped = re.sub(r"(?m)^true:", "on:", dumped)
+    return leading_comments + dumped
+
+
+def _harden_github_actions_workflow(content: str, rule_ids: set[str]) -> tuple[str, list[str]]:
+    """Harden GitHub Actions workflows: least-privilege permissions, checkout persist-credentials, safe triggers."""
+    ryaml, doc, leading = _load_single_yaml_doc(content)
+    if not isinstance(doc, dict):
+        return content, []
+
+    changed = False
+    applied: list[str] = []
+    joined_rules = " ".join(rule_ids)
+
+    def _note(msg: str) -> None:
+        nonlocal changed
+        changed = True
+        if msg not in applied:
+            applied.append(msg)
+
+    # 1. Enforce least-privilege top-level `permissions: {contents: read}`
+    wants_perms = (
+        not rule_ids
+        or "CKV2_GHA_1" in rule_ids
+        or "PERMISSION" in joined_rules
+        or "WRITE-ALL" in joined_rules
+        or "WRITE_ALL" in joined_rules
+    )
+    if wants_perms and (doc.get("permissions") == "write-all" or "permissions" not in doc):
+        doc["permissions"] = {"contents": "read"}
+        _note("Enforced least-privilege GitHub Actions `permissions: {contents: read}`")
+
+    # 2. Replace unsafe `pull_request_target` trigger with `pull_request` when flagged
+    on_key = "on" if "on" in doc else (True if True in doc else None)
+    if on_key is not None and ("PULL-REQUEST-TARGET" in joined_rules or "PULL_REQUEST_TARGET" in joined_rules):
+        on_val = doc[on_key]
+        if isinstance(on_val, dict) and "pull_request_target" in on_val:
+            prt_cfg = on_val.pop("pull_request_target")
+            if "pull_request" not in on_val:
+                on_val["pull_request"] = prt_cfg
+            _note("Replaced unsafe `pull_request_target` trigger with `pull_request`")
+        elif isinstance(on_val, list) and "pull_request_target" in on_val:
+            doc[on_key] = ["pull_request" if x == "pull_request_target" else x for x in on_val]
+            _note("Replaced unsafe `pull_request_target` trigger with `pull_request`")
+
+    # 3. Disable `persist-credentials` on `actions/checkout` steps when flagged
+    wants_checkout = "CKV_GHA_7" in rule_ids or "PERSIST" in joined_rules or "CHECKOUT" in joined_rules
+    jobs = doc.get("jobs")
+    if wants_checkout and isinstance(jobs, dict):
+        for job in jobs.values():
+            if not isinstance(job, dict):
+                continue
+            for step in job.get("steps") or []:
+                if not isinstance(step, dict):
+                    continue
+                uses = str(step.get("uses") or "")
+                if uses.startswith("actions/checkout@"):
+                    step_with = step.setdefault("with", {})
+                    if isinstance(step_with, dict) and step_with.get("persist-credentials") is not False:
+                        step_with["persist-credentials"] = False
+                        _note("Set `persist-credentials: false` on `actions/checkout`")
+
+    if not changed:
+        return content, []
+    return _dump_single_yaml_doc(ryaml, doc, leading), applied
+
+
+def _harden_helm_values(content: str, rule_ids: set[str]) -> tuple[str, list[str]]:
+    """Harden Helm chart `values.yaml` podSecurityContext & securityContext defaults."""
+    ryaml, doc, leading = _load_single_yaml_doc(content)
+    if not isinstance(doc, dict):
+        return content, []
+
+    changed = False
+    applied: list[str] = []
+
+    def _note(msg: str) -> None:
+        nonlocal changed
+        changed = True
+        if msg not in applied:
+            applied.append(msg)
+
+    pod_sc = doc.get("podSecurityContext")
+    if isinstance(pod_sc, dict):
+        if pod_sc.get("runAsNonRoot") is not True and (
+            not rule_ids or rule_ids & {"CKV_K8S_23", "KSV012", "KSV020"}
+        ):
+            pod_sc["runAsNonRoot"] = True
+            _note("Enabled `podSecurityContext.runAsNonRoot: true` in Helm values")
+        if "seccompProfile" not in pod_sc and (not rule_ids or rule_ids & {"CKV_K8S_31", "KSV030"}):
+            pod_sc["seccompProfile"] = {"type": "RuntimeDefault"}
+            _note("Set `podSecurityContext.seccompProfile.type: RuntimeDefault` in Helm values")
+
+    sc = doc.get("securityContext")
+    if isinstance(sc, dict):
+        if sc.get("privileged") is True:
+            sc["privileged"] = False
+            _note("Disabled `securityContext.privileged` in Helm values")
+        if sc.get("allowPrivilegeEscalation") is not False:
+            sc["allowPrivilegeEscalation"] = False
+            _note("Disabled `securityContext.allowPrivilegeEscalation` in Helm values")
+        if sc.get("readOnlyRootFilesystem") is not True and (
+            not rule_ids or rule_ids & {"CKV_K8S_22", "KSV014"}
+        ):
+            sc["readOnlyRootFilesystem"] = True
+            _note("Enabled `securityContext.readOnlyRootFilesystem: true` in Helm values")
+        caps = sc.get("capabilities")
+        if not isinstance(caps, dict) or "ALL" not in [str(c).upper() for c in (caps.get("drop") or [])]:
+            sc["capabilities"] = {"drop": ["ALL"]}
+            _note("Dropped ALL Linux capabilities in Helm values")
+
+    if not changed:
+        return content, []
+    return _dump_single_yaml_doc(ryaml, doc, leading), applied
+
+
+def _harden_openapi_spec(content: str, rule_ids: set[str], *, is_json: bool = False) -> tuple[str, list[str]]:
+    """Harden OpenAPI 3.x / Swagger specs: enforce HTTPS server URLs and default global Bearer auth."""
+    ryaml = None
+    leading = ""
+    if is_json:
+        try:
+            doc = json.loads(content)
+        except json.JSONDecodeError:
+            return content, []
+    else:
+        ryaml, doc, leading = _load_single_yaml_doc(content)
+
+    if not isinstance(doc, dict) or not ("openapi" in doc or "swagger" in doc):
+        return content, []
+
+    changed = False
+    applied: list[str] = []
+
+    def _note(msg: str) -> None:
+        nonlocal changed
+        changed = True
+        if msg not in applied:
+            applied.append(msg)
+
+    # 1. Upgrade non-localhost http:// server URLs to https://
+    servers = doc.get("servers")
+    if isinstance(servers, list):
+        for srv in servers:
+            if not isinstance(srv, dict):
+                continue
+            url = str(srv.get("url") or "")
+            if url.lower().startswith("http://") and not re.match(
+                r"^http://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|/|$)", url, re.IGNORECASE
+            ):
+                srv["url"] = "https://" + url[7:]
+                _note("Upgraded OpenAPI server URL from HTTP to HTTPS")
+
+    # 2. Add global security requirement + Bearer JWT securityScheme when missing
+    if not doc.get("security"):
+        components = doc.setdefault("components", {})
+        if isinstance(components, dict):
+            schemes = components.setdefault("securitySchemes", {})
+            if isinstance(schemes, dict) and not schemes:
+                schemes["bearerAuth"] = {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "bearerFormat": "JWT",
+                }
+            if isinstance(schemes, dict) and schemes:
+                first_scheme = next(iter(schemes))
+                doc["security"] = [{first_scheme: []}]
+                _note(f"Added global OpenAPI security requirement (`{first_scheme}`)")
+
+    if not changed:
+        return content, []
+    if is_json:
+        return json.dumps(doc, indent=2) + "\n", applied
+    return _dump_single_yaml_doc(ryaml, doc, leading), applied
