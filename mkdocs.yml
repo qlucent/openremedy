@@ -1,0 +1,58 @@
+site_name: OpenRemedy
+site_description: Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane
+site_url: https://qlucent.github.io/openremedy/
+repo_url: https://github.com/qlucent/openremedy
+repo_name: qlucent/openremedy
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: blue
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: light blue
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Plug & Play Setup: getting-started.md
+  - Domains & Scanners: domains-and-scanners.md
+  - Remediation & Blast Radius: remediation-and-blast-radius.md
+  - Enterprise Scale:
+      - Fleet Campaigns: fleet-campaigns.md
+      - SLA & Time-Bound Waivers: sla-and-waivers.md
+      - Runtime, Root-Cause & Rollup: runtime-exposure.md
+  - Control Plane UI & API: control-plane-ui.md
+  - Local LLMs & Fine-Tuning: llm-and-finetuning.md
+  - Reference:
+      - Policy-as-Code (openremedy.yaml): configuration.md
+      - CLI Reference: cli-reference.md
+      - Plugin Authoring: plugin-authoring.md

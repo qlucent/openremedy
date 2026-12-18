@@ -1,0 +1,62 @@
+# Enterprise Control Plane UI & REST API
+
+OpenRemedy ships a self-contained, air-gap-friendly FastAPI Control Plane & Web UI with **zero Node.js build step** and **zero external CDN dependencies**.
+
+```bash
+openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db
+# Dashboard:  http://127.0.0.1:8080/ui
+# OpenAPI:    http://127.0.0.1:8080/docs
+# Prometheus: http://127.0.0.1:8080/metrics
+```
+
+Set `OPENREMEDY_DATABASE_URL=postgresql://...` for multi-replica PostgreSQL deployments with `FOR UPDATE SKIP LOCKED` job claiming, and `OPENREMEDY_API_TOKEN=<secret>` to require Bearer token authentication on all mutating API endpoints.
+
+---
+
+## Executive Summary & Remediation Posture (`/ui`)
+
+![OpenRemedy Control Plane Dashboard](screenshots/control-plane-dashboard.png)
+
+## Pre-PR Blast Radius & Proposed Patch Diff Drawer
+
+Click **Inspect Impact** on any PR to review peer conflicts, runtime warnings, impacted call-sites, verified checks vs. blind spots, an interactive Pre-Merge Checklist, and a syntax-highlighted unified diff:
+
+![OpenRemedy Blast Radius Impact Drawer](screenshots/blast-radius-impact-drawer.png)
+
+## Fleet Remediation Campaigns (`/ui#campaigns`)
+
+Track canary Wave 0 health, phased multi-repo waves, circuit-breaker failure rates, and org-wide CVE burn-down with one-click **Advance Wave**, **Pause**, and **Resume** controls:
+
+![OpenRemedy Fleet Remediation Campaigns](screenshots/fleet-campaigns.png)
+
+## SLA Compliance & Time-Bound Waivers (`/ui#sla`)
+
+Monitor remediation deadlines by severity/KEV and manage auditable expiring risk acceptances:
+
+![OpenRemedy SLA and Waivers](screenshots/sla-waivers.png)
+
+---
+
+## Streaming Live CI Runs to the Control Plane
+
+Any CI job can stream opened PRs, unified diffs, and Blast Radius reports directly into `/ui`:
+
+```bash
+openremedy remediate --repo . --reports-dir ./openremedy-reports \
+  --open-pr --github-repo org/service \
+  --control-plane-url https://openremedy.internal \
+  --control-plane-token "$OPENREMEDY_API_TOKEN"
+```
+
+## REST API & Webhooks Reference
+
+| Method & Path | Auth | Description |
+| :--- | :---: | :--- |
+| `GET /ui` · `GET /healthz` · `GET /metrics` | Public | Control Plane UI, health probe, Prometheus metrics |
+| `POST /api/v1/jobs` · `GET /api/v1/jobs` | Bearer (POST) | Enqueue rate-limited remediation jobs & list queue |
+| `POST /api/v1/prs` · `GET /api/v1/prs` | Bearer (POST) | Record / list tracked PRs with diffs & Blast Radius reports |
+| `POST /api/v1/campaigns` · `GET /api/v1/campaigns` | Bearer (POST) | Create & list fleet remediation campaigns |
+| `POST /api/v1/campaigns/{id}/{advance\|pause\|resume\|abort}` | Bearer | Control phased rollout waves & circuit breakers |
+| `POST /api/v1/waivers` · `GET /api/v1/waivers` · `POST /api/v1/waivers/{id}/revoke` | Bearer (POST) | Manage auditable time-bound waivers |
+| `GET /api/v1/sla/summary` | Public | Live SLA compliance & breach summary |
+| `POST /webhooks/github` · `POST /webhooks/gitlab` | HMAC / Token | Auto-sync PR merges/rejections & enqueue alert jobs |

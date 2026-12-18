@@ -3,14 +3,15 @@
 # OpenRemedy
 
 **Scanner-agnostic, verification-gated End-to-End (E2E) vulnerability remediation control plane**  
-*Packages (SCA) · Containers · Code (SAST) · Infrastructure-as-Code (IaC)*
+*Packages (SCA) · Containers · Code (SAST) · Cloud & IaC · API Security · CI/CD Supply Chain · Secrets*
 
+[![Docs](https://img.shields.io/badge/Docs-qlucent.github.io%2Fopenremedy-2563eb.svg)](https://qlucent.github.io/openremedy/)
 [![CI](https://github.com/qlucent/openremedy/actions/workflows/ci.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/ci.yml)
 [![Live Benchmarks](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
-[Architecture](#architecture--end-to-end-flow) · [Capabilities](#capabilities-at-a-glance) · [Quick Start](#quick-start) · [Policy-as-Code](#policy-as-code) · [CI/CD Pipelines](#cicd-pipeline-harness) · [Benchmarks](#benchmarks--real-world-evaluation) · [CLI Reference](#cli-reference)
+[**Documentation Site**](https://qlucent.github.io/openremedy/) · [Plug & Play Setup](https://qlucent.github.io/openremedy/getting-started/) · [Domains & Scanners](https://qlucent.github.io/openremedy/domains-and-scanners/) · [Architecture](#architecture--end-to-end-flow) · [Benchmarks](#benchmarks--real-world-evaluation) · [CLI Reference](#cli-reference)
 
 </div>
 

@@ -29,6 +29,7 @@ from openremedy.plugins.fixers.semgrep_autofix import SemgrepAutofixFixer
 from openremedy.plugins.llm.openai_compat import OpenAICompatLLM
 from openremedy.plugins.sandboxes.docker import DockerSandbox
 from openremedy.plugins.sandboxes.local import LocalSandbox
+from openremedy.plugins.scanners.auto import ingest_reports_directory
 from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
@@ -77,6 +78,7 @@ def _ingest_reports(
     checkov: list[Path] | None = None,
     osv: list[Path] | None = None,
     gitleaks: list[Path] | None = None,
+    reports_dir: Path | None = None,
     repo_url: str = "",
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -102,6 +104,9 @@ def _ingest_reports(
         findings.extend(osv_scanner.ingest(path, repo_url=repo_url))
     for path in gitleaks or []:
         findings.extend(gitleaks_scanner.ingest(path, repo_url=repo_url))
+    if reports_dir is not None:
+        auto_findings, _ = ingest_reports_directory(reports_dir, repo_url=repo_url)
+        findings.extend(auto_findings)
     return findings
 
 
@@ -174,6 +179,11 @@ def plan(
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
+    reports_dir: Path | None = typer.Option(
+        None,
+        "--reports-dir",
+        help="Plug-and-play directory: auto-detects and ingests any Trivy/SARIF/Checkov/Semgrep/OSV/Grype/Gitleaks/Prowler/Spectral reports",
+    ),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
     analyze_reachability: bool = typer.Option(
         False,
@@ -208,7 +218,15 @@ def plan(
     from openremedy.core.sla import apply_waiver_filter, load_waivers_file
 
     findings = _ingest_reports(
-        sarif, trivy, semgrep=semgrep, grype=grype, checkov=checkov, osv=osv, gitleaks=gitleaks, repo_url=repo_url
+        sarif,
+        trivy,
+        semgrep=semgrep,
+        grype=grype,
+        checkov=checkov,
+        osv=osv,
+        gitleaks=gitleaks,
+        reports_dir=reports_dir,
+        repo_url=repo_url,
     )
     if analyze_reachability or govulncheck is not None:
         findings = StaticReachabilityAnalyzer().analyze(
@@ -294,6 +312,11 @@ def remediate(
     checkov: list[Path] = typer.Option([], "--checkov", help="Checkov IaC JSON report(s)"),
     osv: list[Path] = typer.Option([], "--osv", help="Google OSV-Scanner JSON report(s)"),
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
+    reports_dir: Path | None = typer.Option(
+        None,
+        "--reports-dir",
+        help="Plug-and-play directory: auto-detects and ingests any Trivy/SARIF/Checkov/Semgrep/OSV/Grype/Gitleaks/Prowler/Spectral reports",
+    ),
     vex: list[Path] = typer.Option([], "--vex", help="OpenVEX or CycloneDX VEX JSON file(s)"),
     analyze_reachability: bool = typer.Option(
         False,
@@ -380,6 +403,7 @@ def remediate(
         checkov=checkov,
         osv=osv,
         gitleaks=gitleaks,
+        reports_dir=reports_dir,
         repo_url=effective_repo_url,
     )
     waiver_path = waivers or (repo / policy_cfg.waivers_file if policy_cfg.waivers_file else None)
@@ -1346,6 +1370,30 @@ def sla_report(
         console.print(f"[green]Wrote SLA report to {markdown_out}[/green]")
     if fail_on_breach and summary["breached"] > 0:
         raise typer.Exit(code=2)
+
+
+@app.command("init")
+def init_cmd(
+    repo: Path = typer.Option(Path("."), "--repo", help="Repository directory to bootstrap"),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing openremedy.yaml / workflow"),
+    no_workflow: bool = typer.Option(False, "--no-workflow", help="Skip generating .github/workflows/openremedy.yml"),
+) -> None:
+    """Plug-and-play setup: auto-detect repo stack and generate openremedy.yaml + GitHub Actions workflow."""
+    from openremedy.core.bootstrap import bootstrap_repository
+
+    res = bootstrap_repository(repo, force=force, with_workflow=not no_workflow)
+    prof = res["profile"]
+    console.print(
+        f"[bold green]OpenRemedy initialized[/bold green] for ecosystem [cyan]{prof['ecosystem']}[/cyan]"
+    )
+    for path in res["created"]:
+        console.print(f"  [green]+ Created[/green] {path}")
+    for path in res["skipped"]:
+        console.print(f"  [yellow]= Skipped (exists, use --force to overwrite)[/yellow] {path}")
+    console.print(
+        "\n[bold]Next step:[/bold] commit these files & push, or run locally with "
+        "`openremedy remediate --repo . --reports-dir ./openremedy-reports`"
+    )
 
 
 @app.command("root-cause")
