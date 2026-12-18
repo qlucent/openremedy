@@ -129,10 +129,12 @@ def test_e2e_llm_anti_cheat_retry_and_dpo_export(tmp_path: Path) -> None:
 
 
 def test_cli_plan_and_detect_commands() -> None:
+    from openremedy import __version__
+
     runner = CliRunner()
     res_ver = runner.invoke(app, ["version"])
     assert res_ver.exit_code == 0
-    assert "1.3.0" in res_ver.stdout
+    assert __version__ in res_ver.stdout
 
     res_plan = runner.invoke(
         app,
