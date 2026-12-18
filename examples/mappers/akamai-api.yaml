@@ -1,0 +1,15 @@
+# Declarative OpenRemedy Mapper for Akamai API Security (Noname) JSON Exports
+# Usage: openremedy remediate --repo . --mapper examples/mappers/akamai-api.yaml --mapped-report akamai-api.json
+name: akamai-api
+default_domain: api
+records_path: issues
+skip_when:
+  status: ["RESOLVED", "IGNORED", "CLOSED"]
+fields:
+  rule_id: ["issueType", "ruleId", "id"]
+  title: ["summary", "title"]
+  description: ["description", "recommendation"]
+  severity: ["severity"]
+  file_path: ["specPath", "openApiFile"]
+  resource_uid: ["api.endpoint", "api.id"]
+  ecosystem: ["api.environment"]

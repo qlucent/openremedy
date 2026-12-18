@@ -10,6 +10,7 @@ from openremedy.core.models import Finding
 from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
+from openremedy.plugins.scanners.ocsf import OcsfScanner
 from openremedy.plugins.scanners.osv import OsvScanner
 from openremedy.plugins.scanners.prowler import ProwlerScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
@@ -70,6 +71,11 @@ def detect_report_format(path: Path) -> str | None:
                     return "semgrep"
             if "errors" in data and "version" in data:
                 return "semgrep"
+        # Generic OCSF Vulnerability / Detection Finding (Wiz, AWS Security Hub, Tenable, CrowdStrike)
+        if data.get("class_uid") in {2001, 2002, 2004} or (
+            "finding_info" in data and "vulnerabilities" in data
+        ):
+            return "ocsf"
         # Prowler OCSF / Cloud CSPM wrapper
         if "finding_info" in data and ("cloud" in data or "resources" in data):
             return "prowler"
@@ -83,6 +89,10 @@ def detect_report_format(path: Path) -> str | None:
             return "checkov"
         if "RuleID" in first and ("File" in first or "Secret" in first or "Match" in first):
             return "gitleaks"
+        if first.get("class_uid") in {2001, 2002, 2004} or (
+            "finding_info" in first and "vulnerabilities" in first
+        ):
+            return "ocsf"
         if ("finding_info" in first and ("cloud" in first or "resources" in first)) or (
             "CheckID" in first and ("StatusExtended" in first or "ServiceName" in first)
         ):
@@ -109,6 +119,7 @@ def ingest_reports_directory(
         "gitleaks": GitleaksScanner(),
         "prowler": ProwlerScanner(),
         "spectral": SpectralScanner(),
+        "ocsf": OcsfScanner(),
     }
     if extra_scanners:
         scanners.update(extra_scanners)

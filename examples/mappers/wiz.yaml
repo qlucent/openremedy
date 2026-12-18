@@ -1,0 +1,20 @@
+# Declarative OpenRemedy Mapper for Wiz GraphQL Issues / Vulnerability Exports
+# Usage: openremedy remediate --repo . --mapper examples/mappers/wiz.yaml --mapped-report wiz-issues.json
+name: wiz
+default_domain: cloud
+records_path: data.issues.nodes
+skip_when:
+  status: ["RESOLVED", "REJECTED"]
+fields:
+  rule_id: ["sourceRule.id", "id"]
+  cve_id: ["cveName", "vulnerability.cve"]
+  title: ["sourceRule.name", "title", "note"]
+  description: ["sourceRule.description", "description"]
+  severity: "severity"
+  package_name: ["packageName", "vulnerablePackage.name"]
+  installed_version: ["installedVersion", "vulnerablePackage.version"]
+  fixed_version: ["fixedVersion", "vulnerablePackage.fixedVersion"]
+  manifest_path: ["locationPath", "filePath"]
+  image_ref: ["entitySnapshot.imageName", "containerImage"]
+  resource_uid: ["entitySnapshot.externalId", "entitySnapshot.id"]
+  ecosystem: ["entitySnapshot.cloudPlatform", "provider"]

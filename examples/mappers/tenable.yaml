@@ -1,0 +1,19 @@
+# Declarative OpenRemedy Mapper for Tenable.io / Tenable.cs JSON Exports
+# Usage: openremedy remediate --repo . --mapper examples/mappers/tenable.yaml --mapped-report tenable.json
+name: tenable
+default_domain: cloud
+records_path: vulnerabilities
+skip_when:
+  state: ["FIXED"]
+fields:
+  rule_id: ["plugin.id", "plugin_id"]
+  cve_id: ["plugin.cve[0]", "cve"]
+  title: ["plugin.name", "plugin_name"]
+  description: ["plugin.solution", "plugin.description"]
+  severity: ["severity"]
+  package_name: ["package.name"]
+  installed_version: ["package.installed_version"]
+  fixed_version: ["package.fixed_version"]
+  file_path: ["file_path", "source_file"]
+  resource_uid: ["asset.uuid", "asset.hostname"]
+  ecosystem: ["asset.cloud_provider"]

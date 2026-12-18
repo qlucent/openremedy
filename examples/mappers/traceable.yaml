@@ -1,0 +1,15 @@
+# Declarative OpenRemedy Mapper for Traceable AI API Security JSON Exports
+# Usage: openremedy remediate --repo . --mapper examples/mappers/traceable.yaml --mapped-report traceable.json
+name: traceable
+default_domain: api
+records_path: findings
+skip_when:
+  status: ["RESOLVED", "DISMISSED", "FALSE_POSITIVE"]
+fields:
+  rule_id: ["category", "owaspCategory", "id"]
+  title: ["title", "name"]
+  description: ["description", "remediation"]
+  severity: ["severity", "riskScoreCategory"]
+  file_path: ["openApiSpecPath", "specFile"]
+  resource_uid: ["endpoint", "apiEndpoint", "serviceName"]
+  ecosystem: ["serviceName"]

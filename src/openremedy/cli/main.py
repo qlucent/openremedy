@@ -33,6 +33,8 @@ from openremedy.plugins.scanners.auto import ingest_reports_directory
 from openremedy.plugins.scanners.checkov import CheckovScanner
 from openremedy.plugins.scanners.gitleaks import GitleaksScanner
 from openremedy.plugins.scanners.grype import GrypeScanner
+from openremedy.plugins.scanners.mapped import MappedJsonScanner
+from openremedy.plugins.scanners.ocsf import OcsfScanner
 from openremedy.plugins.scanners.osv import OsvScanner
 from openremedy.plugins.scanners.prowler import ProwlerScanner
 from openremedy.plugins.scanners.sarif import SarifScanner
@@ -82,6 +84,9 @@ def _ingest_reports(
     gitleaks: list[Path] | None = None,
     prowler: list[Path] | None = None,
     spectral: list[Path] | None = None,
+    ocsf: list[Path] | None = None,
+    mapper: Path | None = None,
+    mapped_report: list[Path] | None = None,
     reports_dir: Path | None = None,
     repo_url: str = "",
 ) -> list[Finding]:
@@ -95,6 +100,7 @@ def _ingest_reports(
     gitleaks_scanner = GitleaksScanner()
     prowler_scanner = ProwlerScanner()
     spectral_scanner = SpectralScanner()
+    ocsf_scanner = OcsfScanner()
 
     for path in sarif:
         findings.extend(sarif_scanner.ingest(path, repo_url=repo_url))
@@ -114,6 +120,12 @@ def _ingest_reports(
         findings.extend(prowler_scanner.ingest(path, repo_url=repo_url))
     for path in spectral or []:
         findings.extend(spectral_scanner.ingest(path, repo_url=repo_url))
+    for path in ocsf or []:
+        findings.extend(ocsf_scanner.ingest(path, repo_url=repo_url))
+    if mapper is not None and mapped_report:
+        m_scanner = MappedJsonScanner.from_yaml(mapper)
+        for path in mapped_report:
+            findings.extend(m_scanner.ingest(path, repo_url=repo_url))
     if reports_dir is not None:
         auto_findings, _ = ingest_reports_directory(reports_dir, repo_url=repo_url)
         findings.extend(auto_findings)
@@ -191,6 +203,9 @@ def plan(
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
     prowler: list[Path] = typer.Option([], "--prowler", help="Prowler Cloud CSPM OCSF/JSON report(s)"),
     spectral: list[Path] = typer.Option([], "--spectral", help="Spectral OpenAPI security linter JSON report(s)"),
+    ocsf: list[Path] = typer.Option([], "--ocsf", help="Generic OCSF JSON/NDJSON report(s) (Wiz, AWS Security Hub, Tenable, CrowdStrike)"),
+    mapper: Path | None = typer.Option(None, "--mapper", help="Declarative YAML field-mapper (e.g. examples/mappers/wiz.yaml)"),
+    mapped_report: list[Path] = typer.Option([], "--mapped-report", help="Vendor JSON/NDJSON report(s) to ingest via --mapper"),
     reports_dir: Path | None = typer.Option(
         None,
         "--reports-dir",
@@ -239,6 +254,9 @@ def plan(
         gitleaks=gitleaks,
         prowler=prowler,
         spectral=spectral,
+        ocsf=ocsf,
+        mapper=mapper,
+        mapped_report=mapped_report,
         reports_dir=reports_dir,
         repo_url=repo_url,
     )
@@ -328,6 +346,9 @@ def remediate(
     gitleaks: list[Path] = typer.Option([], "--gitleaks", help="Gitleaks JSON report(s) (secrets auto-redacted)"),
     prowler: list[Path] = typer.Option([], "--prowler", help="Prowler Cloud CSPM OCSF/JSON report(s)"),
     spectral: list[Path] = typer.Option([], "--spectral", help="Spectral OpenAPI security linter JSON report(s)"),
+    ocsf: list[Path] = typer.Option([], "--ocsf", help="Generic OCSF JSON/NDJSON report(s) (Wiz, AWS Security Hub, Tenable, CrowdStrike)"),
+    mapper: Path | None = typer.Option(None, "--mapper", help="Declarative YAML field-mapper (e.g. examples/mappers/wiz.yaml)"),
+    mapped_report: list[Path] = typer.Option([], "--mapped-report", help="Vendor JSON/NDJSON report(s) to ingest via --mapper"),
     reports_dir: Path | None = typer.Option(
         None,
         "--reports-dir",
@@ -421,6 +442,9 @@ def remediate(
         gitleaks=gitleaks,
         prowler=prowler,
         spectral=spectral,
+        ocsf=ocsf,
+        mapper=mapper,
+        mapped_report=mapped_report,
         reports_dir=reports_dir,
         repo_url=effective_repo_url,
     )
