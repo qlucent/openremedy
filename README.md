@@ -102,10 +102,10 @@ flowchart TD
 
 | Security Domain | Supported Scanners | Deterministic / AST Fixers (0 GPUs) | Agentic Fallback |
 | :--- | :--- | :--- | :--- |
-| **Packages (SCA)** | Trivy, Grype, SARIF | Direct bumps + monorepo support (Maven parent POM `<properties>`, `<dependencyManagement>`, `pyproject.toml`, Node/pnpm workspace `overrides`, `go.mod`, `requirements.txt`), Renovate, lockfile sync hooks | Breaking major upgrades & migrations |
-| **Containers** | Trivy, Grype | `DockerfileFixer` (`DS002` non-root `USER`, `DS005` `ADD`→`COPY`), Renovate, Project Copacetic (`copa`) OS layer patching | Multi-stage Dockerfile refactors |
-| **Code (SAST)** | CodeQL SARIF, Semgrep JSON/SARIF | `SemgrepAutofixFixer`, `OpenRewriteFixer` (Java/Maven recipes) | Workspace-jailed multi-turn `LLMAgentFixer` + Fix-Memory RAG + `PoCVerifier` |
-| **Infrastructure-as-Code** | Checkov JSON, Trivy Config | `IaCHardeningFixer` (Terraform S3/EBS, Kubernetes `securityContext`) | Complex HCL/YAML refactors |
+| **Packages (SCA)** | Trivy, Grype, SARIF | Direct bumps + lockfile/monorepo support across **9 ecosystems**: Python (`requirements.txt`, `pyproject.toml`), Node (`package.json`, `package-lock.json`, workspaces), Java (`pom.xml` parent `<properties>`, `build.gradle[.kts]`), Go (`go.mod`), Rust (`Cargo.toml`/`Cargo.lock`), Ruby (`Gemfile`/`Gemfile.lock`), PHP (`composer.json`), .NET (`*.csproj`), Renovate | Breaking major upgrades & migrations |
+| **Containers** | Trivy, Grype, Checkov | `DockerfileFixer` (`DS-0002`/`CKV_DOCKER_3` non-root `USER`, `DS-0005`/`CKV_DOCKER_4` `ADD`→`COPY`, `DS-0010` `sudo`, `DS-0026`/`CKV_DOCKER_2` `HEALTHCHECK`, `DS-0029` `--no-install-recommends`), Renovate, Project Copacetic (`copa`) | Multi-stage Dockerfile refactors |
+| **Code (SAST)** | CodeQL SARIF, Semgrep JSON/SARIF | Byte-offset `SemgrepAutofixFixer`, `OpenRewriteFixer` (Java/Maven recipes) | Workspace-jailed multi-turn `LLMAgentFixer` + Fix-Memory RAG + `PoCVerifier` |
+| **Infrastructure-as-Code** | Checkov JSON, Trivy Config | Structural `IaCHardeningFixer` (Terraform HCL block injection for S3/EC2/RDS/KMS/ECR/EKS/ELB/ES, multi-doc Kubernetes YAML `securityContext`/capabilities/probes/limits) | Complex HCL/YAML refactors |
 
 ### Security, Auth & Governance Guardrails
 
@@ -299,15 +299,19 @@ openremedy eval-patcheval --manifest patcheval.jsonl --workspaces-dir ./workspac
 <details open>
 <summary><strong>Real-Scanner Live OSS Scorecard (Zero-GPU Deterministic, GitHub Actions)</strong></summary>
 
-Measured live with real **Trivy** (`v0.77.0`) and **Checkov** pre/post scans against upstream vulnerable repositories via `openremedy benchmark-live` ([workflow](.github/workflows/benchmark-live.yml)):
+Measured live with real **Trivy** (`v0.77.0`), **Checkov**, **Semgrep**, and **`govulncheck`** pre/post scans against upstream vulnerable repositories via `openremedy benchmark-live` ([workflow](.github/workflows/benchmark-live.yml)):
 
-| Upstream Target | Domain | Live Scanner | Pre-Scan | Post-Scan | Eliminated | Reduction | Verified Patches | Time |
+| Upstream Target | Domain | Live Scanner(s) | Pre-Scan | Post-Scan | Eliminated | Reduction | Verified Patches | Time |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `OWASP/NodeGoat` | Node.js SCA | Trivy | 98 | 5 | **93** | **94.9%** | 30 | 4.87s |
-| `adeyosemanputra/pygoat` | Python SCA | Trivy | 545 | 56 | **489** | **89.7%** | 63 | 13.03s |
-| `madhuakula/kubernetes-goat` | Kubernetes IaC | Checkov | 303 | 104 | **199** | **65.7%** | 14 | 11.32s |
-| `bridgecrewio/terragoat` | Terraform IaC | Checkov | 221 | 134 | **87** | **39.4%** | 9 | 12.28s |
-| **Total (4 Real OSS Repos)** | **SCA + IaC** | **Trivy + Checkov** | **1,167** | **299** | **868** | **74.4%** | **116** | **41.50s** |
+| `OWASP/NodeGoat` | Node.js SCA | Trivy | 98 | 5 | **93** | **94.9%** | 30 | 6.72s |
+| `OWASP/railsgoat` | Ruby SCA | Trivy | 140 | 8 | **132** | **94.3%** | 22 | 2.83s |
+| `Contrast-Security-OSS/go-test-bench` | Go SCA + Reachability | Trivy + `govulncheck` | 69 | 4 | **65** | **94.2%** | 11 | 33.77s |
+| `adeyosemanputra/pygoat` | Python SCA + Docker | Trivy | 555 | 33 | **522** | **94.1%** | 88 | 14.96s |
+| `madhuakula/kubernetes-goat` | Kubernetes IaC | Checkov | 303 | 104 | **199** | **65.7%** | 14 | 11.60s |
+| `bridgecrewio/terragoat` | Terraform IaC + Docker | Checkov | 221 | 132 | **89** | **40.3%** | 10 | 14.28s |
+| `adeyosemanputra/pygoat` *(Docker/K8s)* | Dockerfile & K8s Config | Trivy (`config`) | 28 | 17 | **11** | **39.3%** | 10 | 2.54s |
+| `adeyosemanputra/pygoat` *(SAST)* | Python Code (SAST) | Semgrep | 91 | 63 | **28** | **30.8%** | 28 | 10.77s |
+| **Total (8 Real Targets)** | **SCA · IaC · Docker · SAST** | **Trivy · Checkov · Semgrep · `govulncheck`** | **1,505** | **366** | **1,139** | **75.7%** | **213** | **97.47s** |
 
 </details>
 
