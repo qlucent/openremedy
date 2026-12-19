@@ -718,13 +718,29 @@ def serve(
         help="Optional PostgreSQL URL (postgresql://...) for multi-replica deployments",
     ),
     max_open_prs: int = typer.Option(3, "--max-open-prs-per-repo", help="Per-repo open PR cap"),
+    with_worker: bool = typer.Option(
+        False,
+        "--with-worker",
+        help="Run an embedded background RemediationWorker thread inside the server to process queued jobs automatically",
+    ),
+    worker_interval: float = typer.Option(
+        3.0,
+        "--worker-interval",
+        help="Polling interval (seconds) when --with-worker is enabled",
+    ),
 ) -> None:
     """Start the OpenRemedy control-plane HTTP server (webhooks, /ui dashboard, job API, Prometheus /metrics)."""
     import uvicorn
 
     from openremedy.server.app import create_app
 
-    api = create_app(db_path=db_path, database_url=database_url, max_open_prs_per_repo=max_open_prs)
+    api = create_app(
+        db_path=db_path,
+        database_url=database_url,
+        max_open_prs_per_repo=max_open_prs,
+        enable_embedded_worker=with_worker,
+        worker_poll_interval=worker_interval,
+    )
     uvicorn.run(api, host=host, port=port)
 
 

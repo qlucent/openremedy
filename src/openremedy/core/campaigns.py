@@ -20,6 +20,12 @@ class CampaignStatus(StrEnum):
     ABORTED = "aborted"
 
 
+class ExecutionMode(StrEnum):
+    SHADOW = "shadow"
+    DRAFT_PR = "draft_pr"
+    LIVE_PR = "live_pr"
+
+
 class TargetStatus(StrEnum):
     PENDING = "pending"
     QUEUED = "queued"
@@ -43,6 +49,7 @@ class CampaignRolloutPolicy(BaseModel):
     max_failure_rate: float = Field(default=0.25, ge=0.0, le=1.0)
     require_canary_pass: bool = True
     max_prs_per_repo: int = Field(default=3, ge=1)
+    execution_mode: ExecutionMode = ExecutionMode.DRAFT_PR
 
 
 class CampaignSpec(BaseModel):
@@ -315,6 +322,10 @@ class CampaignController:
             repo_prs = prs_by_repo.get(repo_key, [])
             job = jobs_by_id.get(str(target.get("job_id") or ""))
 
+            # Never auto-complete unlaunched PENDING targets from pre-existing PRs on the same repo.
+            if cur_status == TargetStatus.PENDING.value and job is None:
+                continue
+
             new_status = cur_status
             pr_url = target.get("pr_url") or ""
             prs_opened = int(target.get("prs_opened") or 0)
@@ -435,6 +446,7 @@ class CampaignController:
             )
 
         pr_cap = max_open_prs_per_repo or int(rollout.get("max_prs_per_repo", 3))
+        execution_mode = str(rollout.get("execution_mode") or ExecutionMode.DRAFT_PR.value).lower()
         pending_targets = [
             t
             for t in camp.get("targets", [])
@@ -448,7 +460,7 @@ class CampaignController:
         for t in pending_targets:
             repo_url = str(t["repo_url"])
             open_prs = self.store.count_open_prs(repo_url)
-            if open_prs >= pr_cap and not force:
+            if execution_mode != ExecutionMode.SHADOW.value and open_prs >= pr_cap and not force:
                 skipped.append(repo_url)
                 continue
             job = self.store.enqueue_job(
@@ -459,6 +471,9 @@ class CampaignController:
                     "campaign_id": campaign_id,
                     "campaign_name": camp["name"],
                     "wave": next_wave,
+                    "execution_mode": execution_mode,
+                    "shadow_mode": execution_mode == ExecutionMode.SHADOW.value,
+                    "dry_run": execution_mode == ExecutionMode.SHADOW.value,
                     "target_cves": camp.get("target_cves", []),
                     "target_packages": camp.get("target_packages", []),
                     "target_domains": camp.get("target_domains", []),
@@ -510,6 +525,27 @@ class CampaignController:
         if camp is None:
             raise KeyError(f"Campaign not found: {campaign_id}")
         return camp
+
+    def update_execution_mode(self, campaign_id: str, execution_mode: str) -> dict[str, Any]:
+        mode = ExecutionMode(execution_mode.strip().lower())
+        camp = self.store.get_campaign(campaign_id)
+        if camp is None:
+            raise KeyError(f"Campaign not found: {campaign_id}")
+        rollout = dict(camp.get("rollout") or {})
+        rollout["execution_mode"] = mode.value
+        self.store.update_campaign_rollout(campaign_id, rollout)
+        updated = self.store.get_campaign(campaign_id)
+        assert updated is not None
+        return updated
+
+    def delete_campaign(self, campaign_id: str, *, force: bool = False) -> bool:
+        camp = self.store.get_campaign(campaign_id)
+        if camp is None:
+            raise KeyError(f"Campaign not found: {campaign_id}")
+        status = str(camp.get("status") or "").lower()
+        if status == CampaignStatus.ACTIVE.value and not force:
+            raise ValueError("Cannot delete an active campaign; pause or abort it first (or pass force=true).")
+        return bool(self.store.delete_campaign(campaign_id))
 
     def render_campaign_markdown(self, campaign_id: str) -> str:
         camp = self.sync_campaign(campaign_id)

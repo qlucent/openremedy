@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from openremedy import __version__
-from openremedy.core.campaigns import CampaignController, CampaignSpec
+from openremedy.core.campaigns import CampaignController, CampaignSpec, ExecutionMode
 from openremedy.core.crown_jewels import (
     BusinessTier,
     CrownJewelAsset,
@@ -27,12 +29,14 @@ from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
 from openremedy.server.auth import EnterpriseAuthGuard, Role
 from openremedy.server.store import create_job_store
 from openremedy.server.ui import render_dashboard_html
+from openremedy.server.worker import RemediationWorker
 
 
 class EnqueueJobRequest(BaseModel):
     repo_url: str
     source: str = "api"
     findings_count: int = 0
+    execution_mode: str = "draft_pr"  # shadow | draft_pr | live_pr
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -78,10 +82,16 @@ class UpsertCrownJewelRequest(BaseModel):
     source: str = "manual"
 
 
+class CampaignModeUpdateRequest(BaseModel):
+    execution_mode: str  # shadow | draft_pr | live_pr
+
+
 class ZeroDayCampaignRequest(BaseModel):
     query: str
+    name: str = ""
     canary_count: int = 1
     wave_size: int = 5
+    execution_mode: str = "shadow"  # shadow | draft_pr | live_pr
 
 
 class UpsertConnectorRequest(BaseModel):
@@ -106,6 +116,8 @@ def create_app(
     admin_groups: set[str] | None = None,
     operator_groups: set[str] | None = None,
     max_open_prs_per_repo: int = 3,
+    enable_embedded_worker: bool = False,
+    worker_poll_interval: float = 3.0,
 ) -> FastAPI:
     store = create_job_store(db_path=db_path, database_url=database_url)
     gh_secret = github_webhook_secret if github_webhook_secret is not None else os.getenv("OPENREMEDY_GITHUB_WEBHOOK_SECRET")
@@ -118,12 +130,32 @@ def create_app(
         operator_groups=operator_groups,
     )
 
-    app = FastAPI(title="OpenRemedy Control Plane", version=__version__)
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        stop_event = threading.Event()
+        worker_thread: threading.Thread | None = None
+        if enable_embedded_worker:
+            worker = RemediationWorker(store=store, poll_interval=max(0.5, float(worker_poll_interval)))
+            worker_thread = threading.Thread(
+                target=worker.run_forever,
+                kwargs={"stop_event": stop_event},
+                name="openremedy-embedded-worker",
+                daemon=True,
+            )
+            worker_thread.start()
+        try:
+            yield
+        finally:
+            if worker_thread is not None:
+                stop_event.set()
+                worker_thread.join(timeout=2.0)
+
+    app = FastAPI(title="OpenRemedy Control Plane", version=__version__, lifespan=_lifespan)
     app.state.store = store
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    def healthz() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__, "worker_enabled": enable_embedded_worker}
 
     @app.get("/api/v1/audit")
     def list_audit_events(request: Request, limit: int = 100) -> list[dict[str, Any]]:
@@ -149,6 +181,7 @@ def create_app(
                 campaigns=campaigns,
                 waivers=waivers,
                 sla_summary=sla_summary,
+                worker_enabled=enable_embedded_worker,
             )
         )
 
@@ -331,6 +364,69 @@ def create_app(
         )
         return camp
 
+    @app.post("/api/v1/campaigns/{campaign_id}/sync")
+    def sync_campaign(campaign_id: str, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        try:
+            camp = CampaignController(store).sync_campaign(campaign_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.synced",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"status": camp["status"], "burndown_pct": camp["progress"]["burndown_pct"]},
+        )
+        return camp
+
+    @app.patch("/api/v1/campaigns/{campaign_id}/mode")
+    def update_campaign_mode(
+        campaign_id: str,
+        req: CampaignModeUpdateRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        try:
+            camp = CampaignController(store).update_execution_mode(campaign_id, req.execution_mode)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid execution_mode: {exc}") from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.mode_updated",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"execution_mode": req.execution_mode},
+        )
+        return camp
+
+    @app.delete("/api/v1/campaigns/{campaign_id}")
+    def delete_campaign(
+        campaign_id: str,
+        request: Request,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        try:
+            CampaignController(store).delete_campaign(campaign_id, force=force)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.deleted",
+            resource_type="campaign",
+            resource_id=campaign_id,
+            details={"force": force},
+        )
+        return {"deleted": True, "id": campaign_id}
+
     @app.get("/api/v1/prs")
     def list_prs(limit: int = 50) -> list[dict[str, Any]]:
         return store.list_prs(limit=limit)
@@ -380,17 +476,27 @@ def create_app(
         request: Request,
     ) -> dict[str, Any]:
         actor = auth_guard.authenticate(request, Role.OPERATOR)
+        raw_mode = str(req.payload.get("execution_mode") or req.execution_mode or "draft_pr").strip().lower()
+        try:
+            mode = ExecutionMode(raw_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid execution_mode '{raw_mode}'. Use shadow, draft_pr, or live_pr.") from exc
         open_prs = store.count_open_prs(req.repo_url)
-        if open_prs >= max_open_prs_per_repo:
+        if mode != ExecutionMode.SHADOW and open_prs >= max_open_prs_per_repo:
             raise HTTPException(
                 status_code=429,
-                detail=f"Repository {req.repo_url} already has {open_prs} open remediation PR(s) (cap={max_open_prs_per_repo}).",
+                detail=f"Repository {req.repo_url} already has {open_prs} open remediation PR(s) (cap={max_open_prs_per_repo}). Switch to Shadow Preview mode to run without opening PRs.",
             )
+        payload = dict(req.payload)
+        payload["execution_mode"] = mode.value
+        payload["shadow_mode"] = mode == ExecutionMode.SHADOW
+        if mode == ExecutionMode.SHADOW:
+            payload["dry_run"] = True
         job = store.enqueue_job(
             repo_url=req.repo_url,
             source=req.source,
             findings_count=req.findings_count,
-            payload=req.payload,
+            payload=payload,
         )
         store.record_audit_event(
             actor=actor.subject,
@@ -398,7 +504,7 @@ def create_app(
             action="job.enqueued",
             resource_type="job",
             resource_id=job["id"],
-            details={"repo_url": req.repo_url, "source": req.source},
+            details={"repo_url": req.repo_url, "source": req.source, "execution_mode": mode.value},
         )
         return job
 
@@ -412,6 +518,43 @@ def create_app(
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
+
+    @app.post("/api/v1/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        job = store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if not store.cancel_job(job_id):
+            raise HTTPException(status_code=409, detail=f"Job {job_id} is '{job['status']}' and cannot be cancelled.")
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="job.cancelled",
+            resource_type="job",
+            resource_id=job_id,
+        )
+        return store.get_job(job_id) or {"id": job_id, "status": "cancelled"}
+
+    @app.post("/api/v1/worker/run-once")
+    def run_worker_once(request: Request, max_jobs: int = 10) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        worker = RemediationWorker(store=store)
+        processed_jobs: list[dict[str, Any]] = []
+        for _ in range(max(1, min(max_jobs, 50))):
+            res = worker.run_once()
+            if res is None:
+                break
+            processed_jobs.append(res)
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="worker.run_once",
+            resource_type="worker",
+            resource_id="control-plane",
+            details={"processed": len(processed_jobs)},
+        )
+        return {"processed": len(processed_jobs), "jobs": processed_jobs}
 
     # --- Crown Jewels Registry, Executive CISO/CTO Intelligence, Zero-Day War Room & Visual Dependency Graph ---
     @app.get("/api/v1/crown-jewels")
@@ -475,8 +618,15 @@ def create_app(
         suggested = exposure.get("suggested_campaign")
         if not suggested:
             raise HTTPException(status_code=404, detail=f"No exposed repositories matched query '{req.query}'.")
+        try:
+            mode = ExecutionMode(str(req.execution_mode or "shadow").strip().lower())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid execution_mode: {exc}") from exc
+        if req.name.strip():
+            suggested["name"] = req.name.strip()
         suggested["rollout"]["canary_count"] = max(0, req.canary_count)
         suggested["rollout"]["wave_size"] = max(1, req.wave_size)
+        suggested["rollout"]["execution_mode"] = mode.value
         spec = CampaignSpec.model_validate(suggested)
         created = CampaignController(store).create_campaign(spec)
         store.record_audit_event(
@@ -485,7 +635,7 @@ def create_app(
             action="campaign.zeroday_launched",
             resource_type="campaign",
             resource_id=created["id"],
-            details={"query": req.query, "repos": len(spec.repos)},
+            details={"query": req.query, "repos": len(spec.repos), "execution_mode": mode.value},
         )
         return created
 

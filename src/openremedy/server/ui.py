@@ -39,6 +39,7 @@ def render_dashboard_html(
     campaigns: list[dict[str, Any]] | None = None,
     waivers: list[dict[str, Any]] | None = None,
     sla_summary: dict[str, Any] | None = None,
+    worker_enabled: bool = False,
 ) -> str:
     esc = html.escape
     campaign_list = campaigns or []
@@ -95,8 +96,16 @@ def render_dashboard_html(
         "<tr><td colspan='7' class='empty-row'>No remediation PRs tracked yet. Run <code>openremedy remediate --control-plane-url ...</code> to stream live PRs.</td></tr>"
     )
     job_rows_html = "\n".join(_render_job_row(j, esc) for j in jobs) or (
-        "<tr><td colspan='7' class='empty-row'>No remediation jobs queued yet. Use <strong>+ Trigger Job</strong> or configure GitHub/GitLab webhooks.</td></tr>"
+        "<tr><td colspan='8' class='empty-row'>No remediation jobs queued yet. Use <strong>+ Trigger Job</strong> or configure GitHub/GitLab webhooks.</td></tr>"
     )
+    worker_badge_html = (
+        "<span class='pill pill-emerald'>Embedded Worker: ACTIVE</span>"
+        if worker_enabled
+        else "<span class='pill pill-neutral'>Worker: On-Demand</span>"
+    )
+    tracked_repo_urls = sorted({str(p.get("repo_url") or "").strip() for p in prs if p.get("repo_url")})
+    tracked_repos_default = "\n".join(tracked_repo_urls[:4])
+    queued_jobs_count = sum(1 for j in jobs if str(j.get("status") or "").lower() == "queued")
     campaign_cards_html = _render_campaign_cards(campaign_list, esc)
     sla_waivers_html = _render_sla_waivers_view(sla_data, waiver_list, esc)
     domain_table_rows = _render_domain_overview_rows(dom_counts, dom_high_crit, esc)
@@ -898,7 +907,48 @@ def render_dashboard_html(
 
       <!-- ==================== VIEW 7: FLEET CAMPAIGNS ==================== -->
       <section id="view-campaigns" class="view-section">
-        <div id="camp-toast" style="font-size:12.5px;font-weight:600;color:var(--accent);margin-bottom:10px;"></div>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Fleet Campaign Orchestration</h2>
+              <div class="panel-sub">Create canary-first campaigns, switch Shadow Preview vs Draft/Live PR mode, advance waves, run worker jobs, or abort/delete campaigns</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              {worker_badge_html}
+              <button class="btn" type="button" onclick="runWorkerOnce('camp-toast')">Run Queued Jobs ({queued_jobs_count})</button>
+              <button class="btn" type="button" onclick="syncAllCampaigns()">Sync All</button>
+              <button class="btn btn-primary" type="button" onclick="toggleNewCampaignForm()">+ New Campaign</button>
+            </div>
+          </div>
+          <div id="camp-slide" class="slide-panel">
+            <div style="font-size:12.5px;font-weight:700;color:var(--ink);margin-bottom:10px;">Create Fleet Remediation Campaign</div>
+            <div class="form-grid">
+              <div><label class="field-lbl">Campaign Name</label><input id="nc-name" class="field-in" placeholder="Q4 Critical CVE Burn-Down" /></div>
+              <div>
+                <label class="field-lbl">Execution Mode</label>
+                <select id="nc-mode" class="field-in">
+                  <option value="shadow" selected>Shadow Preview (Audit-Only, 0 PRs)</option>
+                  <option value="draft_pr">Draft PR (Human Review Required)</option>
+                  <option value="live_pr">Live Auto-PR (Verified Patches)</option>
+                </select>
+              </div>
+              <div><label class="field-lbl">Target CVEs / Packages (comma-separated, optional)</label><input id="nc-cves" class="field-in" placeholder="CVE-2024-35195, urllib3" /></div>
+              <div><label class="field-lbl">Wave 0 Canary Count</label><input id="nc-canary" class="field-in" type="number" min="0" value="1" /></div>
+              <div><label class="field-lbl">Wave Size (Repos / Wave)</label><input id="nc-wave" class="field-in" type="number" min="1" value="5" /></div>
+              <div><label class="field-lbl">Description (optional)</label><input id="nc-desc" class="field-in" placeholder="Canary-gated remediation campaign" /></div>
+            </div>
+            <div style="margin-top:10px;">
+              <label class="field-lbl">Target Repositories (one URL per line)</label>
+              <textarea id="nc-repos" class="field-in mono" rows="3" placeholder="https://github.com/org/repo-1">{esc(tracked_repos_default)}</textarea>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:12px;">
+              <button class="btn btn-accent" type="button" onclick="createCampaignFromUI()">Create Campaign</button>
+              <button class="btn" type="button" onclick="toggleNewCampaignForm(false)">Cancel</button>
+              <span id="nc-toast" style="font-size:12px;font-weight:600;"></span>
+            </div>
+          </div>
+          <div id="camp-toast" style="display:none;padding:10px 18px;font-size:12.5px;font-weight:600;border-top:1px solid var(--border);background:var(--surface-subtle);"></div>
+        </div>
         {campaign_cards_html}
       </section>
 
@@ -912,15 +962,18 @@ def render_dashboard_html(
       <section id="view-jobs" class="view-section">
         <div class="panel">
           <div class="panel-head">
-            <div><h2 class="panel-title">Remediation Pipeline Jobs</h2><div class="panel-sub">Queued via webhooks, CI workflows, or manual triggers</div></div>
-            <div style="display:flex;gap:8px;align-items:center;">
+            <div><h2 class="panel-title">Remediation Pipeline Jobs</h2><div class="panel-sub">Queued via webhooks, Fleet Campaigns, CI workflows, or ad-hoc triggers (Shadow Preview / Draft PR / Live PR)</div></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              {worker_badge_html}
               <span class="panel-meta">{len(jobs)} TOTAL</span>
+              <button class="btn" type="button" onclick="runWorkerOnce('jobs-toast')">Run Queued Jobs ({queued_jobs_count})</button>
               <button class="btn btn-primary" type="button" onclick="openJobModal()">+ Queue Job</button>
             </div>
           </div>
+          <div id="jobs-toast" style="display:none;padding:10px 18px;font-size:12.5px;font-weight:600;border-bottom:1px solid var(--border);background:var(--surface-subtle);"></div>
           <div class="tbl-wrap">
             <table>
-              <thead><tr><th>Job ID</th><th>Repository</th><th>Trigger</th><th>Status</th><th>Findings</th><th>PRs</th><th>Created</th></tr></thead>
+              <thead><tr><th>Job ID</th><th>Repository</th><th>Mode</th><th>Trigger</th><th>Status</th><th>Findings / PRs</th><th>Created</th><th style="text-align:right;">Action</th></tr></thead>
               <tbody>{job_rows_html}</tbody>
             </table>
           </div>
@@ -1054,18 +1107,65 @@ def render_dashboard_html(
     <div class="panel-head">
       <div>
         <h2 id="jm-title" class="panel-title">Enqueue Remediation Job</h2>
-        <div class="panel-sub">Rate-limited to <strong>{int(max_open_prs_per_repo)} open PR(s)</strong> per repository</div>
+        <div class="panel-sub">Ad-hoc Shadow Preview bypasses the open PR cap ({int(max_open_prs_per_repo)} PRs/repo) and opens 0 PRs</div>
       </div>
       <button class="btn-ghost" type="button" onclick="closeJobModal()">Close</button>
     </div>
     <div style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;">
       <div><label class="field-lbl">Repository URL</label><input id="eq-repo" class="field-in" placeholder="https://github.com/org/service-repo" /></div>
+      <div>
+        <label class="field-lbl">Execution Mode</label>
+        <select id="eq-mode" class="field-in">
+          <option value="shadow" selected>Shadow Preview (Audit-Only, 0 PRs, bypasses cap)</option>
+          <option value="draft_pr">Draft PR (Human Review Required)</option>
+          <option value="live_pr">Live Auto-PR (Verified Patches)</option>
+        </select>
+      </div>
       <div><label class="field-lbl">Trigger Source</label><input id="eq-source" class="field-in" value="ui:manual" /></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;">
         <span id="eq-status" style="font-size:12px;font-weight:600;color:var(--accent);"></span>
         <div style="display:flex;gap:8px;">
           <button class="btn" type="button" onclick="closeJobModal()">Cancel</button>
           <button class="btn btn-primary" type="button" onclick="submitJob()">Queue Job</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CENTERED MODAL: CONFIRM WAR ROOM CANARY CAMPAIGN -->
+<div id="wr-camp-modal" class="modal-backdrop" onclick="if(event.target===this)closeWarRoomCampaignModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="wrc-title">
+    <div class="panel-head">
+      <div>
+        <h2 id="wrc-title" class="panel-title">Create Canary Fleet Campaign</h2>
+        <div class="panel-sub">Review matched repositories and choose Shadow Preview or PR rollout mode before launching</div>
+      </div>
+      <button class="btn-ghost" type="button" onclick="closeWarRoomCampaignModal()">Close</button>
+    </div>
+    <div style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;">
+      <div><label class="field-lbl">Campaign Name</label><input id="wrc-name" class="field-in" /></div>
+      <div>
+        <label class="field-lbl">Execution Mode</label>
+        <select id="wrc-mode" class="field-in">
+          <option value="shadow" selected>Shadow Preview (Safe Audit First — 0 PRs opened)</option>
+          <option value="draft_pr">Draft PR (Opens Draft PRs for human review)</option>
+          <option value="live_pr">Live Auto-PR (Opens ready PRs after sandbox pass)</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div><label class="field-lbl">Wave 0 Canary Repos</label><input id="wrc-canary" class="field-in" type="number" min="0" value="1" /></div>
+        <div><label class="field-lbl">Wave Size (Repos / Wave)</label><input id="wrc-wave" class="field-in" type="number" min="1" value="5" /></div>
+      </div>
+      <div>
+        <label class="field-lbl">Matched Repositories</label>
+        <div id="wrc-repos-preview" style="font-size:12px;color:var(--ink-2);background:var(--surface-subtle);border:1px solid var(--border);border-radius:7px;padding:9px 11px;max-height:110px;overflow-y:auto;"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;">
+        <span id="wrc-status" style="font-size:12px;font-weight:600;color:var(--accent);"></span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" type="button" onclick="closeWarRoomCampaignModal()">Cancel</button>
+          <button class="btn btn-primary" type="button" onclick="confirmWarRoomCampaign()">Create Campaign</button>
         </div>
       </div>
     </div>
@@ -1097,6 +1197,7 @@ def render_dashboard_html(
   let CONNECTORS_CACHE = [];
   let JEWELS_CACHE = [];
   let LAST_WR_QUERY = '';
+  let LAST_WR_EXPOSURE = null;
   let CURRENT_DRAWER_FIX_ID = '';
 
   const VIEW_META = {{
@@ -1162,17 +1263,18 @@ def render_dashboard_html(
 
   async function submitJob() {{
     const repo = (document.getElementById('eq-repo').value || '').trim();
+    const execution_mode = (document.getElementById('eq-mode').value || 'shadow').trim();
     const source = (document.getElementById('eq-source').value || 'ui:manual').trim();
     const st = document.getElementById('eq-status');
     if (!repo) {{ st.style.color = '#be123c'; st.textContent = 'Repository URL required'; return; }}
-    st.style.color = '#2563eb'; st.textContent = 'Queuing...';
+    st.style.color = '#2563eb'; st.textContent = 'Queuing (' + execution_mode + ')...';
     const res = await fetch('/api/v1/jobs', {{
       method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ repo_url: repo, source }}),
+      body: JSON.stringify({{ repo_url: repo, source, execution_mode }}),
     }});
     const d = await res.json();
     if (res.ok) {{
-      st.style.color = '#047857'; st.textContent = 'Queued ' + d.id;
+      st.style.color = '#047857'; st.textContent = 'Queued ' + d.id + ' (' + execution_mode.toUpperCase() + ')';
       history.replaceState(null, '', '#jobs');
       setTimeout(() => reloadKeepingTab(), 600);
     }} else {{
@@ -1308,6 +1410,7 @@ def render_dashboard_html(
     const res = await fetch('/api/v1/executive/zero-day?q=' + encodeURIComponent(q));
     if (!res.ok) {{ st.textContent = 'Query failed'; return; }}
     const d = await res.json();
+    LAST_WR_EXPOSURE = d;
     document.getElementById('wr-k-cj').textContent = String(d.crown_jewels_affected || 0);
     document.getElementById('wr-k-inet').textContent = String(d.internet_facing_affected || 0);
     document.getElementById('wr-k-ready').textContent = String(d.verified_prs_ready || 0);
@@ -1336,20 +1439,46 @@ def render_dashboard_html(
     }}).join('') : '<tr><td colspan="6" class="empty-row">No exposed apps, CVEs, or packages matched "' + escHtml(q) + '".</td></tr>';
   }}
 
-  async function launchWarRoomCampaign() {{
+  function launchWarRoomCampaign() {{
+    if (!LAST_WR_QUERY || !LAST_WR_EXPOSURE || !LAST_WR_EXPOSURE.suggested_campaign) return;
+    const sc = LAST_WR_EXPOSURE.suggested_campaign;
+    document.getElementById('wrc-name').value = sc.name || ('War Room Response: ' + LAST_WR_QUERY);
+    document.getElementById('wrc-mode').value = 'shadow';
+    document.getElementById('wrc-canary').value = String((sc.rollout && sc.rollout.canary_count) != null ? sc.rollout.canary_count : 1);
+    document.getElementById('wrc-wave').value = String((sc.rollout && sc.rollout.wave_size) || 5);
+    const repos = sc.repos || [];
+    document.getElementById('wrc-repos-preview').innerHTML = repos.length
+      ? repos.map((r, i) => `<div class="mono" style="margin-bottom:3px;">${{i === 0 ? 'Wave 0 (Canary): ' : 'Wave 1+: '}}${{escHtml(r.repo_url)}}</div>`).join('')
+      : 'No repositories matched.';
+    document.getElementById('wrc-status').textContent = '';
+    document.getElementById('wr-camp-modal').classList.add('open');
+  }}
+
+  function closeWarRoomCampaignModal() {{
+    document.getElementById('wr-camp-modal').classList.remove('open');
+  }}
+
+  async function confirmWarRoomCampaign() {{
     if (!LAST_WR_QUERY) return;
-    const st = document.getElementById('zd-status');
-    st.textContent = 'Creating Canary Fleet Campaign...';
+    const st = document.getElementById('wrc-status');
+    const name = (document.getElementById('wrc-name').value || '').trim();
+    const execution_mode = (document.getElementById('wrc-mode').value || 'shadow').trim();
+    const canary_count = Math.max(0, parseInt(document.getElementById('wrc-canary').value || '1', 10) || 0);
+    const wave_size = Math.max(1, parseInt(document.getElementById('wrc-wave').value || '5', 10) || 5);
+    st.style.color = '#2563eb';
+    st.textContent = 'Creating ' + execution_mode.toUpperCase() + ' campaign...';
     const res = await fetch('/api/v1/executive/zero-day/launch-campaign', {{
       method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ query: LAST_WR_QUERY }}),
+      body: JSON.stringify({{ query: LAST_WR_QUERY, name, execution_mode, canary_count, wave_size }}),
     }});
     const d = await res.json();
     if (res.ok) {{
-      st.textContent = 'Launched Campaign ' + d.id + '. Opening Fleet Campaigns...';
+      st.style.color = '#047857';
+      st.textContent = 'Created Campaign ' + d.id + '. Opening Fleet Campaigns...';
       history.replaceState(null, '', '#campaigns');
-      setTimeout(() => reloadKeepingTab(), 650);
+      setTimeout(() => reloadKeepingTab(), 600);
     }} else {{
+      st.style.color = '#be123c';
       st.textContent = 'Error: ' + (d.detail || res.status);
     }}
   }}
@@ -2081,19 +2210,159 @@ def render_dashboard_html(
     }}
   }}
 
-  async function campaignAction(campId, action) {{
-    const toast = document.getElementById('camp-toast');
-    if (toast) toast.textContent = 'Running ' + action + ' on ' + campId + '...';
-    const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/' + action, {{
-      method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{}}),
+  function showBannerToast(elId, msg, isError, htmlExtra) {{
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.style.display = 'block';
+    el.style.color = isError ? '#be123c' : '#1d4ed8';
+    el.innerHTML = escHtml(msg) + (htmlExtra || '');
+  }}
+
+  function toggleNewCampaignForm(openState) {{
+    const el = document.getElementById('camp-slide');
+    if (!el) return;
+    if (openState === false) el.classList.remove('open');
+    else el.classList.toggle('open');
+  }}
+
+  async function createCampaignFromUI() {{
+    const toast = document.getElementById('nc-toast');
+    const name = (document.getElementById('nc-name').value || '').trim();
+    const description = (document.getElementById('nc-desc').value || '').trim();
+    const execution_mode = (document.getElementById('nc-mode').value || 'shadow').trim();
+    const canary_count = Math.max(0, parseInt(document.getElementById('nc-canary').value || '1', 10) || 0);
+    const wave_size = Math.max(1, parseInt(document.getElementById('nc-wave').value || '5', 10) || 5);
+    const target_cves = (document.getElementById('nc-cves').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const rawRepos = (document.getElementById('nc-repos').value || '').split(/[\\r\\n,]+/).map((s) => s.trim()).filter(Boolean);
+    if (!name || !rawRepos.length) {{
+      toast.style.color = '#be123c'; toast.textContent = 'Campaign Name and at least one Repository URL are required.'; return;
+    }}
+    toast.style.color = '#2563eb'; toast.textContent = 'Creating campaign...';
+    const res = await fetch('/api/v1/campaigns', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{
+        name, description, target_cves,
+        rollout: {{ canary_count, wave_size, execution_mode }},
+        repos: rawRepos.map((u) => ({{ repo_url: u }})),
+      }}),
     }});
+    const d = await res.json();
     if (res.ok) {{
+      toast.style.color = '#047857'; toast.textContent = 'Created ' + d.id;
       history.replaceState(null, '', '#campaigns');
       setTimeout(() => reloadKeepingTab(), 450);
     }} else {{
-      const d = await res.json();
-      if (toast) toast.textContent = 'Blocked: ' + (d.detail || res.status);
+      toast.style.color = '#be123c'; toast.textContent = d.detail || ('HTTP ' + res.status);
     }}
+  }}
+
+  async function campaignAction(campId, action, force) {{
+    if (action === 'abort' && !confirm('Abort campaign ' + campId + '? No further waves will launch.')) return;
+    showBannerToast('camp-toast', 'Running ' + action + ' on ' + campId + '...', false);
+    const body = force ? {{ force: true }} : (action === 'abort' ? {{ reason: 'Aborted by operator via UI' }} : {{}});
+    const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/' + action, {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify(body),
+    }});
+    const d = await res.json();
+    if (res.ok) {{
+      if (action === 'advance') {{
+        const launched = (d.launched_repos || []).length;
+        const skipped = (d.skipped_rate_limited || []).length;
+        if (!launched && skipped) {{
+          showBannerToast(
+            'camp-toast',
+            'Rate-limited: ' + skipped + ' repo(s) in Wave ' + d.wave + ' already reached the open PR cap. Switch campaign to Shadow Preview or override: ',
+            true,
+            `<button class="btn-ghost" type="button" onclick="campaignAction('${{escHtml(campId)}}','advance',true)">Force Advance &rarr;</button>`
+          );
+          return;
+        }}
+        showBannerToast('camp-toast', 'Wave ' + d.wave + ' launched (' + launched + ' job(s) queued: ' + (d.job_ids || []).join(', ') + ').', false);
+      }} else if (action === 'sync') {{
+        showBannerToast('camp-toast', 'Synced ' + campId + ' (' + ((d.progress && d.progress.burndown_pct) || 0) + '% burn-down).', false);
+      }} else {{
+        showBannerToast('camp-toast', 'Campaign ' + campId + ' updated (' + action + ').', false);
+      }}
+      history.replaceState(null, '', '#campaigns');
+      setTimeout(() => reloadKeepingTab(), 650);
+    }} else {{
+      const detail = d.detail || ('HTTP ' + res.status);
+      const extra = action === 'advance' && !force
+        ? ` <button class="btn-ghost" type="button" onclick="campaignAction('${{escHtml(campId)}}','advance',true)">Force Advance &rarr;</button>`
+        : '';
+      showBannerToast('camp-toast', 'Blocked: ' + detail, true, extra);
+    }}
+  }}
+
+  async function updateCampaignMode(campId, mode) {{
+    showBannerToast('camp-toast', 'Switching ' + campId + ' to ' + mode.toUpperCase() + '...', false);
+    const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/mode', {{
+      method: 'PATCH', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ execution_mode: mode }}),
+    }});
+    if (res.ok) {{
+      history.replaceState(null, '', '#campaigns');
+      setTimeout(() => reloadKeepingTab(), 400);
+    }} else {{
+      const d = await res.json();
+      showBannerToast('camp-toast', 'Failed to switch mode: ' + (d.detail || res.status), true);
+    }}
+  }}
+
+  async function deleteCampaign(campId, force) {{
+    if (!confirm('Permanently delete campaign ' + campId + '?')) return;
+    const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + (force ? '?force=true' : ''), {{ method: 'DELETE' }});
+    if (res.ok) {{
+      history.replaceState(null, '', '#campaigns');
+      reloadKeepingTab();
+    }} else {{
+      const d = await res.json();
+      showBannerToast('camp-toast', 'Delete blocked: ' + (d.detail || res.status), true);
+    }}
+  }}
+
+  async function syncAllCampaigns() {{
+    showBannerToast('camp-toast', 'Reconciling all campaigns against live PRs & jobs...', false);
+    const res = await fetch('/api/v1/campaigns');
+    if (!res.ok) return;
+    const list = await res.json();
+    for (const c of list) {{
+      await fetch('/api/v1/campaigns/' + encodeURIComponent(c.id) + '/sync', {{ method: 'POST' }});
+    }}
+    history.replaceState(null, '', '#campaigns');
+    reloadKeepingTab();
+  }}
+
+  async function runWorkerOnce(toastId) {{
+    showBannerToast(toastId || 'camp-toast', 'Running worker across queued remediation jobs...', false);
+    const res = await fetch('/api/v1/worker/run-once', {{ method: 'POST' }});
+    const d = await res.json();
+    if (res.ok) {{
+      showBannerToast(toastId || 'camp-toast', 'Worker processed ' + (d.processed || 0) + ' job(s) and reconciled linked campaigns.', false);
+      setTimeout(() => reloadKeepingTab(), 650);
+    }} else {{
+      showBannerToast(toastId || 'camp-toast', 'Worker error: ' + (d.detail || res.status), true);
+    }}
+  }}
+
+  async function cancelJob(jobId) {{
+    const res = await fetch('/api/v1/jobs/' + encodeURIComponent(jobId) + '/cancel', {{ method: 'POST' }});
+    if (res.ok) {{
+      history.replaceState(null, '', '#jobs');
+      reloadKeepingTab();
+    }} else {{
+      const d = await res.json();
+      showBannerToast('jobs-toast', 'Cancel failed: ' + (d.detail || res.status), true);
+    }}
+  }}
+
+  function showRepoPRs(repoUrl) {{
+    const slug = String(repoUrl || '').replace(/\\/+$/, '').split('/').pop() || repoUrl;
+    showView('prs');
+    document.getElementById('pr-domain-filter').value = '';
+    document.getElementById('pr-risk-filter').value = '';
+    document.getElementById('pr-search').value = slug;
+    filterPRs();
   }}
 
   // Restore active tab from URL hash on page load & support browser hash navigation
@@ -2161,16 +2430,33 @@ def _render_full_pr_row(idx: int, p: dict[str, Any], esc: Any) -> str:
 
 def _render_job_row(j: dict[str, Any], esc: Any) -> str:
     st = str(j.get("status") or "queued").lower()
-    st_pill = "pill-emerald" if st == "completed" else ("pill-rose" if st == "failed" else "pill-amber")
+    st_pill = (
+        "pill-emerald"
+        if st == "completed"
+        else ("pill-rose" if st == "failed" else ("pill-neutral" if st == "cancelled" else "pill-amber"))
+    )
+    payload = j.get("payload") if isinstance(j.get("payload"), dict) else {}
+    mode = str(payload.get("execution_mode") or ("shadow" if payload.get("shadow_mode") else "draft_pr")).lower()
+    mode_pill = "pill-indigo" if mode == "shadow" else ("pill-amber" if mode == "draft_pr" else "pill-emerald")
+    mode_lbl = "SHADOW PREVIEW" if mode == "shadow" else ("DRAFT PR" if mode == "draft_pr" else "LIVE PR")
+    result = j.get("result") if isinstance(j.get("result"), dict) else {}
+    msg = str(result.get("message") or result.get("error") or "")
+    jid = str(j.get("id", ""))
+    action_html = (
+        f"<button class='btn-ghost' type='button' style='color:var(--rose);' onclick=\"cancelJob('{esc(jid)}')\">Cancel</button>"
+        if st == "queued"
+        else (f"<span class='trunc' style='max-width:170px;font-size:11.5px;color:var(--muted);' title='{esc(msg)}'>{esc(msg or '—')}</span>")
+    )
     return (
         f"<tr>"
-        f"<td class='mono nowrap'>{esc(str(j.get('id', '')))}</td>"
-        f"<td><span class='trunc' style='max-width:250px;' title='{esc(str(j.get('repo_url', '')))}'>{esc(str(j.get('repo_url', '')))}</span></td>"
+        f"<td class='mono nowrap'>{esc(jid)}</td>"
+        f"<td><span class='trunc' style='max-width:220px;' title='{esc(str(j.get('repo_url', '')))}'>{esc(str(j.get('repo_url', '')))}</span></td>"
+        f"<td class='nowrap'><span class='pill {mode_pill}'>{mode_lbl}</span></td>"
         f"<td class='nowrap'><span class='pill pill-neutral'>{esc(str(j.get('source', '')))}</span></td>"
         f"<td class='nowrap'><span class='pill {st_pill}'>{esc(st.upper())}</span></td>"
-        f"<td class='mono nowrap'>{int(j.get('findings_count', 0))}</td>"
-        f"<td class='mono nowrap'>{int(j.get('prs_opened', 0))}</td>"
+        f"<td class='mono nowrap'>{int(j.get('findings_count', 0))} / {int(j.get('prs_opened', 0))}</td>"
         f"<td class='mono nowrap'>{esc(str(j.get('created_at', ''))[:19].replace('T', ' '))}</td>"
+        f"<td class='nowrap' style='text-align:right;'>{action_html}</td>"
         f"</tr>"
     )
 
@@ -2207,7 +2493,7 @@ def _render_campaign_cards(campaigns: list[dict[str, Any]], esc: Any) -> str:
     if not campaigns:
         return (
             "<div class='panel' style='padding:26px;text-align:center;color:var(--muted);'>"
-            "No fleet remediation campaigns created yet. Run <code>openremedy discover</code> or launch one from the <strong>War Room</strong>."
+            "No fleet remediation campaigns created yet. Click <strong>+ New Campaign</strong> above or launch one from the <strong>War Room</strong>."
             "</div>"
         )
     cards: list[str] = []
@@ -2215,40 +2501,90 @@ def _render_campaign_cards(campaigns: list[dict[str, Any]], esc: Any) -> str:
         cid = str(c["id"])
         status = str(c.get("status") or "draft").lower()
         p = c.get("progress") or {}
+        rollout = c.get("rollout") if isinstance(c.get("rollout"), dict) else {}
+        exec_mode = str(rollout.get("execution_mode") or "draft_pr").lower()
+        mode_pill = "pill-indigo" if exec_mode == "shadow" else ("pill-amber" if exec_mode == "draft_pr" else "pill-emerald")
+        mode_lbl = "SHADOW PREVIEW" if exec_mode == "shadow" else ("DRAFT PR" if exec_mode == "draft_pr" else "LIVE PR")
         burndown = float(p.get("burndown_pct") or 0.0)
-        st_pill = "pill-emerald" if status in {"active", "completed"} else ("pill-amber" if status == "paused" else "pill-neutral")
+        st_pill = (
+            "pill-emerald"
+            if status in {"active", "completed"}
+            else ("pill-rose" if status == "aborted" else ("pill-amber" if status == "paused" else "pill-neutral"))
+        )
+
+        mode_switcher = ""
+        if status in {"draft", "active", "paused"}:
+            mode_switcher = (
+                f"<select class='pr-select' style='height:30px;max-width:155px;' title='Switch campaign execution mode' "
+                f"onchange=\"updateCampaignMode('{esc(cid)}', this.value)\">"
+                f"<option value='shadow' {'selected' if exec_mode == 'shadow' else ''}>Mode: Shadow</option>"
+                f"<option value='draft_pr' {'selected' if exec_mode == 'draft_pr' else ''}>Mode: Draft PR</option>"
+                f"<option value='live_pr' {'selected' if exec_mode == 'live_pr' else ''}>Mode: Live PR</option>"
+                f"</select>"
+            )
+
         btns: list[str] = []
         if status in {"draft", "active"}:
             btns.append(f"<button class='btn btn-primary' type='button' onclick=\"campaignAction('{esc(cid)}','advance')\">Advance Wave &rarr;</button>")
+        if status in {"draft", "active", "paused"}:
+            btns.append(f"<button class='btn' type='button' onclick=\"campaignAction('{esc(cid)}','sync')\">Sync</button>")
         if status == "active":
             btns.append(f"<button class='btn' type='button' onclick=\"campaignAction('{esc(cid)}','pause')\">Pause</button>")
         if status == "paused":
             btns.append(f"<button class='btn btn-accent' type='button' onclick=\"campaignAction('{esc(cid)}','resume')\">Resume</button>")
+        if status in {"draft", "active", "paused"}:
+            btns.append(f"<button class='btn' type='button' style='color:var(--rose);border-color:var(--rose-border);' onclick=\"campaignAction('{esc(cid)}','abort')\">Abort</button>")
+        if status in {"draft", "aborted", "completed", "paused"}:
+            btns.append(f"<button class='btn-ghost' type='button' style='color:var(--rose);' onclick=\"deleteCampaign('{esc(cid)}', false)\">Delete</button>")
+
+        pause_reason = str(c.get("pause_reason") or "").strip()
+        pause_banner = (
+            f"<div style='padding:9px 18px;background:var(--rose-bg);border-bottom:1px solid var(--rose-border);color:var(--rose);font-size:12px;font-weight:600;'>"
+            f"Notice: {esc(pause_reason)}</div>"
+            if pause_reason and status in {"paused", "aborted"}
+            else ""
+        )
 
         t_rows = []
         for t in c.get("targets") or []:
             w_lbl = "Wave 0 (Canary)" if int(t.get("wave") or 0) == 0 else f"Wave {int(t.get('wave') or 0)}"
+            tst = str(t.get("status") or "pending").lower()
+            t_pill = (
+                "pill-emerald"
+                if tst in {"merged", "pr_opened"}
+                else ("pill-rose" if tst in {"failed", "rejected"} else ("pill-amber" if tst == "queued" else "pill-neutral"))
+            )
+            repo_u = str(t.get("repo_url", ""))
+            jid = str(t.get("job_id") or "")
+            link_parts: list[str] = []
+            if jid:
+                link_parts.append(f"<button class='btn-ghost mono' type='button' onclick=\"showView('jobs')\">{esc(jid)}</button>")
+            link_parts.append(f"<button class='btn-ghost' type='button' onclick=\"showRepoPRs('{esc(repo_u)}')\">View PRs &rarr;</button>")
             t_rows.append(
-                f"<tr><td class='mono nowrap'>{esc(w_lbl)}</td><td class='cell-primary'>{esc(str(t.get('repo_url', '')))}</td>"
-                f"<td class='nowrap'>{esc(str(t.get('owner') or '—'))}</td><td class='nowrap'><span class='pill pill-neutral'>{esc(str(t.get('status', 'pending')).upper())}</span></td>"
-                f"<td class='mono nowrap'>{int(t.get('findings_remediated') or 0)}/{int(t.get('findings_initial') or 0)}</td></tr>"
+                f"<tr><td class='mono nowrap'>{esc(w_lbl)}</td><td class='cell-primary'>{esc(repo_u)}</td>"
+                f"<td class='nowrap'>{esc(str(t.get('owner') or '—'))}</td>"
+                f"<td class='nowrap'><span class='pill {t_pill}'>{esc(tst.upper())}</span></td>"
+                f"<td class='mono nowrap'>{int(t.get('findings_remediated') or 0)}/{int(t.get('findings_initial') or 0)}</td>"
+                f"<td class='nowrap' style='text-align:right;'>{' '.join(link_parts)}</td></tr>"
             )
         cards.append(
             f"<div class='panel'>"
             f"  <div class='panel-head'>"
-            f"    <div><h2 class='panel-title'>{esc(str(c['name']))} <span class='mono code-chip'>{esc(cid)}</span> <span class='pill {st_pill}'>{esc(status.upper())}</span></h2>"
+            f"    <div><h2 class='panel-title'>{esc(str(c['name']))} <span class='mono code-chip'>{esc(cid)}</span> "
+            f"    <span class='pill {st_pill}'>{esc(status.upper())}</span> <span class='pill {mode_pill}'>{mode_lbl}</span></h2>"
             f"    <div class='panel-sub'>{esc(str(c.get('description') or ''))}</div></div>"
-            f"    <div style='display:flex;gap:6px;'>{''.join(btns)}</div>"
+            f"    <div style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;'>{mode_switcher}{''.join(btns)}</div>"
             f"  </div>"
+            f"  {pause_banner}"
             f"  <div style='padding:13px 18px;border-bottom:1px solid var(--border);background:var(--surface-subtle);'>"
-            f"    <div style='display:flex;justify-content:space-between;font-size:12.5px;'>"
+            f"    <div style='display:flex;justify-content:space-between;font-size:12.5px;flex-wrap:wrap;gap:8px;'>"
             f"      <span><strong>Org Burn-Down: {burndown:.1f}%</strong> ({int(p.get('findings_remediated') or 0)}/{int(p.get('findings_initial') or 0)} findings)</span>"
-            f"      <span>Failure Rate: <strong>{round(float(p.get('failure_rate') or 0.0)*100,1)}%</strong></span>"
+            f"      <span>Canary Gate: <strong>{'HEALTHY' if p.get('canary_healthy') else 'PENDING'}</strong> &middot; Failure Rate: <strong>{round(float(p.get('failure_rate') or 0.0)*100,1)}%</strong></span>"
             f"    </div>"
             f"    <div class='camp-bar'><div class='camp-fill' style='width:{min(100.0, burndown):.1f}%'></div></div>"
             f"  </div>"
-            f"  <div class='tbl-wrap'><table><thead><tr><th>Wave</th><th>Repository</th><th>Owner</th><th>Status</th><th>Burn-Down</th></tr></thead>"
-            f"  <tbody>{''.join(t_rows) or '<tr><td colspan=5 class=empty-row>No target repos.</td></tr>'}</tbody></table></div>"
+            f"  <div class='tbl-wrap'><table><thead><tr><th>Wave</th><th>Repository</th><th>Owner</th><th>Status</th><th>Burn-Down</th><th style='text-align:right;'>Jobs &amp; PRs</th></tr></thead>"
+            f"  <tbody>{''.join(t_rows) or '<tr><td colspan=6 class=empty-row>No target repos.</td></tr>'}</tbody></table></div>"
             f"</div>"
         )
     return "\n".join(cards)

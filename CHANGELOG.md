@@ -2,6 +2,15 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.4.0] - 2026-12-19
+
+### Added — Interactive Fleet Campaigns, Execution Mode Selectors (Shadow / Draft / Live) & Embedded Worker
+- **Execution Mode Selector Everywhere (`shadow` | `draft_pr` | `live_pr`):** Choose **Shadow Preview** (audit-only, 0 PRs, bypasses open-PR cap), **Draft PR**, or **Live Auto-PR** across `+ Trigger Job`, the War Room `Create Canary Fleet Campaign` confirmation modal, and Fleet Campaigns (with live inline mode switching via `PATCH /api/v1/campaigns/{id}/mode`).
+- **War Room Confirmation Modal:** Clicking `Launch Canary Campaign` in the War Room now opens a centered confirmation dialog showing matched repos, Wave 0 canary count, wave size, and Execution Mode (defaulting to safe `Shadow Preview`) rather than immediately creating a campaign on click.
+- **Full Interactive Fleet Campaigns (`POST /sync`, `PATCH /mode`, `DELETE`, `+ New Campaign`, `Abort`, `Force Advance`):** Added UI controls to create custom campaigns, reconcile live PR/job status (`Sync` / `Sync All`), promote Shadow campaigns to Draft/Live PRs, abort or permanently delete unwanted/draft campaigns, display explicit rate-limit/canary-gate warnings with 1-click `Force Advance`, and link every repo target to its queued `JOB-...` and filtered Pull Requests.
+- **Embedded Control-Plane Worker (`openremedy serve --with-worker`, `POST /api/v1/worker/run-once`, `POST /api/v1/jobs/{id}/cancel`):** Run an optional embedded background worker thread directly inside the control plane (or trigger on-demand via `Run Queued Jobs`), automatically executing queued jobs, reconciling linked campaigns, and cancelling queued jobs cleanly.
+- **Campaign Reconciliation Safety Fix:** `CampaignController.sync_campaign()` no longer auto-marks unlaunched `PENDING` targets as `PR_OPENED` from pre-existing unrelated PRs on the same repo.
+
 ## [2.3.1] - 2026-12-19
 
 ### Fixed — E2E QA Audit Polish, Real CVE Indexing & Full Connector/Crown Jewel CRUD

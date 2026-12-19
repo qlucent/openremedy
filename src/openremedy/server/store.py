@@ -241,6 +241,15 @@ class JobStore:
                     requeued += 1
         return requeued
 
+    def cancel_job(self, job_id: str) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE remediation_jobs SET status = 'cancelled', completed_at = ? WHERE id = ? AND status = 'queued'",
+                (now, job_id),
+            )
+            return cur.rowcount > 0
+
     def update_job(
         self,
         job_id: str,
@@ -445,6 +454,21 @@ class JobStore:
                     "UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?",
                     (status, now, campaign_id),
                 )
+            return cur.rowcount > 0
+
+    def update_campaign_rollout(self, campaign_id: str, rollout: dict[str, Any]) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE campaigns SET rollout_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(rollout), now, campaign_id),
+            )
+            return cur.rowcount > 0
+
+    def delete_campaign(self, campaign_id: str) -> bool:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM campaign_targets WHERE campaign_id = ?", (campaign_id,))
+            cur = conn.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
             return cur.rowcount > 0
 
     def update_campaign_target(
@@ -1129,6 +1153,18 @@ class PostgresJobStore:
             conn.commit()
         return requeued
 
+    def cancel_job(self, job_id: str) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE remediation_jobs SET status = 'cancelled', completed_at = %s WHERE id = %s AND status = 'queued'",
+                    (now, job_id),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
+
     def update_job(
         self,
         job_id: str,
@@ -1360,6 +1396,27 @@ class PostgresJobStore:
                 updated = cur.rowcount > 0
             conn.commit()
             return updated
+
+    def update_campaign_rollout(self, campaign_id: str, rollout: dict[str, Any]) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE campaigns SET rollout_json = %s, updated_at = %s WHERE id = %s",
+                    (json.dumps(rollout), now, campaign_id),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
+
+    def delete_campaign(self, campaign_id: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM campaign_targets WHERE campaign_id = %s", (campaign_id,))
+                cur.execute("DELETE FROM campaigns WHERE id = %s", (campaign_id,))
+                deleted = cur.rowcount > 0
+            conn.commit()
+            return deleted
 
     def update_campaign_target(
         self,
