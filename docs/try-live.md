@@ -8,7 +8,7 @@ Choose the zero-setup option that fits your repository privacy and testing needs
 
 Try OpenRemedy directly in your browser in **5 seconds** — with **zero installation, zero backend, zero cookies, and zero data retention**. Closing the browser tab wipes 100% of session memory.
 
-[Launch Live Ephemeral Playground →](playground/index.html){ .md-button .md-button--primary }
+[Launch Live Ephemeral Playground →](../playground/){ .md-button .md-button--primary }
 
 **What you can do inside the Playground:**
 - **Paste any public GitHub repository URL** (e.g. `qlucent/openremedy-demo-app`, `OWASP/NodeGoat`) for live **OSV.dev** CVE detection + Dockerfile & GitHub Actions hardening + blast-radius diffs + Dependency Graph.
