@@ -4,6 +4,22 @@
 
 OpenRemedy turns raw security findings from your existing scanners into **verified, blast-radius-analyzed, policy-guarded Pull Requests** across **Packages (SCA), Containers, Code (SAST), Cloud & IaC, API Security, CI/CD Supply Chain, and Secrets**—without vendor lock-in or mandatory cloud GPUs.
 
+[Try Live Browser Playground (Zero Retention) →](playground/index.html){ .md-button .md-button--primary }
+[Open 1-Click Codespaces Sandbox →](https://codespaces.new/qlucent/openremedy){ .md-button }
+
+---
+
+## Try Instantly (Zero Retention)
+
+- **Browser Playground (5 seconds, \$0):** Paste any public GitHub repo URL (live OSV.dev scan) or drop a private Trivy/SARIF JSON file locally in [Try Live Playground](playground.md) — strictly in browser RAM, 100% wiped on tab close.
+- **1-Line Ephemeral Docker (Enterprise / Private Repos):**
+
+```bash
+docker run --rm -p 8080:8080 ghcr.io/qlucent/openremedy:latest \
+  serve --host 0.0.0.0 --port 8080 --with-worker
+# Open http://127.0.0.1:8080/ui
+```
+
 ---
 
 ## Plug & Play in 3 Minutes

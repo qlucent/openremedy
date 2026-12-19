@@ -417,9 +417,16 @@ def compute_executive_summary(
     # Estimated engineering toil saved: ~2.5h per verified remediation PR + 0.5h per VEX/noise suppressed
     eng_hours_saved = round((len(prs) * 2.5) + (vex_suppressed * 0.5), 1)
 
-    # Team / Repo PR review aging bottlenecks
+    # Team / Repo PR review aging bottlenecks (exclude shadow:// and dry-run:// previews that were never opened for review)
+    review_open_prs = [
+        p
+        for p in open_prs
+        if not str(p.get("pr_url") or "").startswith(("shadow://", "dry-run://"))
+    ]
+    shadow_previews_count = len(open_prs) - len(review_open_prs)
+
     aging_by_owner: dict[str, list[float]] = {}
-    for p in open_prs:
+    for p in review_open_prs:
         j = match_crown_jewel(str(p.get("repo_url", "")), jewels)
         owner = (j.owner or j.team) if j else str(p.get("repo_url", "unassigned")).split("/")[-1]
         age_hours = 0.0
@@ -502,7 +509,8 @@ def compute_executive_summary(
             "noisy_prs_eliminated": vex_suppressed,
             "estimated_eng_hours_saved": eng_hours_saved,
             "total_prs_tracked": total_prs_n,
-            "open_prs_waiting_review": len(open_prs),
+            "open_prs_waiting_review": len(review_open_prs),
+            "shadow_previews_count": shadow_previews_count,
             "merged_prs_total": len(merged_prs),
             "team_bottlenecks": bottlenecks[:8],
         },

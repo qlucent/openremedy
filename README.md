@@ -5,15 +5,27 @@
 **Scanner-agnostic, verification-gated End-to-End (E2E) vulnerability remediation control plane**  
 *Packages (SCA) · Containers · Code (SAST) · Cloud & IaC · API Security · CI/CD Supply Chain · Secrets*
 
+[![Live Playground](https://img.shields.io/badge/Live_Playground-Zero_Retention-0ea5e9.svg)](https://qlucent.github.io/openremedy/playground/)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/qlucent/openremedy)
 [![Docs](https://img.shields.io/badge/Docs-qlucent.github.io%2Fopenremedy-2563eb.svg)](https://qlucent.github.io/openremedy/)
 [![CI](https://github.com/qlucent/openremedy/actions/workflows/ci.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/ci.yml)
 [![Live Benchmarks](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml/badge.svg)](https://github.com/qlucent/openremedy/actions/workflows/benchmark-live.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
-[**Documentation Site**](https://qlucent.github.io/openremedy/) · [Plug & Play Setup](https://qlucent.github.io/openremedy/getting-started/) · [Domains & Scanners](https://qlucent.github.io/openremedy/domains-and-scanners/) · [Architecture](#architecture--end-to-end-flow) · [Benchmarks](#benchmarks--real-world-evaluation) · [CLI Reference](#cli-reference)
+[**Try Live Playground (Zero Retention)**](https://qlucent.github.io/openremedy/playground/) · [**Documentation Site**](https://qlucent.github.io/openremedy/) · [Plug & Play Setup](https://qlucent.github.io/openremedy/getting-started/) · [Domains & Scanners](https://qlucent.github.io/openremedy/domains-and-scanners/) · [Architecture](#architecture--end-to-end-flow) · [Benchmarks](#benchmarks--real-world-evaluation)
 
 </div>
+
+---
+
+## Try OpenRemedy Live (Zero Setup, Zero Retention)
+
+| Way to Try | Works With | Data Retention | Launch |
+| :--- | :--- | :--- | :--- |
+| **1. Browser Playground (GitHub Pages)** | Any public GitHub repo URL (live **OSV.dev** CVEs + Dockerfile/GHA checks) OR private local Trivy/SARIF JSON drop | **0%** — browser RAM only; close tab to wipe | [**Launch Live Playground →**](https://qlucent.github.io/openremedy/playground/) |
+| **2. Full Sandbox (GitHub Codespaces)** | Complete Python backend + real scanners + sandbox build/test verification + Control Plane UI | **0%** — ephemeral private container destroyed on close | [**Open in Codespaces →**](https://codespaces.new/qlucent/openremedy) |
+| **3. 1-Line Ephemeral Docker (Enterprise)** | Private / internal repos behind corporate firewalls | **0%** — `docker run --rm` wipes container on exit | `docker run --rm -p 8080:8080 ghcr.io/qlucent/openremedy:latest serve --host 0.0.0.0 --port 8080 --with-worker` |
 
 ---
 

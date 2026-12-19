@@ -611,10 +611,10 @@ def render_dashboard_html(
           <div class="panel" style="margin-bottom:0;">
             <div class="panel-head">
               <div>
-                <h2 class="panel-title">PR Review Bottlenecks by Team</h2>
-                <div class="panel-sub">Where verified security PRs wait longest for human merge</div>
+                <h2 class="panel-title">PR Review Bottlenecks &amp; Automation Velocity</h2>
+                <div class="panel-sub">Verified PR speed (MTTVP) vs. engineering review wait (MTTM) by team</div>
               </div>
-              <span class="panel-meta">AVG WAIT</span>
+              <span class="panel-meta">VELOCITY</span>
             </div>
             <div id="ciso-velocity-box" style="padding:15px 18px;"></div>
           </div>
@@ -1497,20 +1497,44 @@ def render_dashboard_html(
 
       const bnecks = cto.team_bottlenecks || [];
       const maxWait = Math.max(0.5, ...bnecks.map((b) => Number(b.avg_wait_hours || 0)));
-      document.getElementById('ciso-velocity-box').innerHTML = bnecks.length
-        ? `<div style="display:flex;flex-direction:column;gap:11px;">` + bnecks.slice(0, 5).map((b) => {{
+      const mttmVal = Number(cto.mttm_hours_avg || 0);
+      const waitDisp = mttmVal > 0 ? `${{mttmVal}}h merged (${{waitHrs}}h open)` : `${{waitHrs}}h open`;
+      const velocitySummary = `
+        <div style="display:flex;flex-direction:column;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;padding:5px 0;font-size:12.5px;border-bottom:1px solid var(--surface-subtle);">
+            <span style="color:var(--ink-2);">Automated Patch Generation (MTTVP)</span>
+            <span class="mono" style="font-weight:700;color:var(--emerald);">${{cto.mttvp_minutes_avg || 0}}m</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;padding:5px 0;font-size:12.5px;border-bottom:1px solid var(--surface-subtle);">
+            <span style="color:var(--ink-2);">Engineering Review / Merge Wait</span>
+            <span class="mono" style="font-weight:700;color:var(--amber);">${{escHtml(waitDisp)}}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;padding:5px 0;font-size:12.5px;border-bottom:1px solid var(--surface-subtle);">
+            <span style="color:var(--ink-2);">PR Merge Approval Rate</span>
+            <span class="mono" style="font-weight:700;color:var(--ink);">${{cto.pr_merge_rate_pct || 0}}% <span style="font-weight:400;color:var(--muted);">(${{cto.pr_reject_revert_rate_pct || 0}}% reject)</span></span>
+          </div>
+          <div style="display:flex;justify-content:space-between;padding:5px 0;font-size:12.5px;">
+            <span style="color:var(--ink-2);">Noisy Findings Eliminated (VEX / Dedup)</span>
+            <span class="mono" style="font-weight:700;color:var(--ink);">${{cto.noisy_prs_eliminated || 0}}</span>
+          </div>
+        </div>
+      `;
+      const teamBars = bnecks.length
+        ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);margin-bottom:8px;">Open PR Review Wait by Team (${{cto.open_prs_waiting_review || 0}} Live PRs${{cto.shadow_previews_count ? ' · ' + cto.shadow_previews_count + ' Shadow Previews excluded' : ''}})</div>`
+          + `<div style="display:flex;flex-direction:column;gap:9px;">` + bnecks.slice(0, 5).map((b) => {{
             const pct = Math.max(12, Math.min(100, Math.round((Number(b.avg_wait_hours || 0) / maxWait) * 100)));
             const clr = b.avg_wait_hours > 24 ? '#d97706' : '#2563eb';
             const prWord = Number(b.open_prs) === 1 ? 'open PR' : 'open PRs';
             return `<div>
-              <div style="display:flex;justify-content:space-between;gap:8px;font-size:12.5px;margin-bottom:4px;">
+              <div style="display:flex;justify-content:space-between;gap:8px;font-size:12.3px;margin-bottom:4px;">
                 <span class="trunc" style="max-width:70%;font-weight:600;color:var(--ink);" title="${{escHtml(b.owner)}}">${{escHtml(b.owner)}} <span style="font-weight:400;color:var(--muted);">(${{b.open_prs}} ${{prWord}})</span></span>
                 <span class="mono nowrap" style="font-weight:600;color:${{clr}};">${{b.avg_wait_hours}}h avg</span>
               </div>
               <div class="meter-track" style="width:100%;height:6px;"><div class="meter-fill" style="width:${{pct}}%;background:${{clr}};"></div></div>
             </div>`;
           }}).join('') + `</div>`
-        : '<div style="color:var(--muted);font-size:13px;">No open PR review bottlenecks.</div>';
+        : '<div style="color:var(--muted);font-size:12.5px;">No live open PRs waiting on engineering review.</div>';
+      document.getElementById('ciso-velocity-box').innerHTML = velocitySummary + teamBars;
 
       document.getElementById('ciso-debt-count').textContent = (debt.active_waivers || 0) + ' ACTIVE';
       const dEntries = debt.entries || [];

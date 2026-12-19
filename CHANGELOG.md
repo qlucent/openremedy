@@ -2,6 +2,14 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.6.0] - 2026-12-19
+
+### Added & Fixed — C-Level Velocity Parity, Zero-Retention GitHub Pages Live Playground & 1-Click Codespaces
+- **C-Level Exec View Velocity Parity (`core/crown_jewels.py`, `server/ui.py`):** Added all 4 CTO/CISO velocity metrics (`Automated Patch Generation (MTTVP)`, `Engineering Review / Merge Wait`, `PR Merge Approval Rate`, `Noisy Findings Eliminated (VEX / Dedup)`) directly inside the live **PR Review Bottlenecks & Automation Velocity** panel so the live UI matches the exported Board Brief PDF 1:1.
+- **Accurate Team Bottleneck Aging:** Excluded non-pushed `shadow://` and `dry-run://` preview records from engineering PR review-wait aging (`open_prs_waiting_review` vs. `shadow_previews_count`), so teams are only measured on real open PRs awaiting human review.
+- **Zero-Retention Live Browser Playground (`docs/playground/index.html`, `docs/playground.md`):** Deployed an interactive, 100% client-side ephemeral sandbox on GitHub Pages (`https://qlucent.github.io/openremedy/playground/`) — paste any public GitHub repository URL for live **OSV.dev** CVE detection + Dockerfile/GitHub Actions hardening, or drop a private local Trivy/SARIF JSON file privately in-browser, with zero backend, zero cookies, zero storage, and 100% session wipe on tab close.
+- **1-Click GitHub Codespaces & 1-Line Ephemeral Docker (`.devcontainer/`, `Dockerfile`, `README.md`):** Added `.devcontainer/devcontainer.json` for instant full-backend Codespaces sandboxes and documented 1-line `docker run --rm -p 8080:8080 ghcr.io/qlucent/openremedy:latest serve --host 0.0.0.0 --port 8080 --with-worker` for enterprise local/private repo evaluation.
+
 ## [2.5.0] - 2026-12-19
 
 ### Added — Dedicated Operations Reports Center, Custom Report Builder & 1:1 Executive Board Brief

@@ -21,5 +21,7 @@ RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 WORKDIR /workspace
 USER openremedy
 
+EXPOSE 8080
+
 ENTRYPOINT ["openremedy"]
 CMD ["--help"]

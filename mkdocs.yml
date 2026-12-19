@@ -43,6 +43,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Try Live Playground: playground.md
   - Plug & Play Setup: getting-started.md
   - Domains & Scanners: domains-and-scanners.md
   - Remediation & Blast Radius: remediation-and-blast-radius.md

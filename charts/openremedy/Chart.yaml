@@ -2,8 +2,8 @@ apiVersion: v2
 name: openremedy
 description: Scanner-agnostic, verification-gated E2E vulnerability remediation control plane
 type: application
-version: 2.5.0
-appVersion: "2.5.0"
+version: 2.6.0
+appVersion: "2.6.0"
 home: https://github.com/qlucent/openremedy
 sources:
   - https://github.com/qlucent/openremedy
