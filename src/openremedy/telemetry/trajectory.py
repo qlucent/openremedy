@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 from openremedy.core.models import TrajectoryRecord
@@ -16,15 +17,27 @@ class TrajectoryStore:
         self.path = path
         self.redactor = redactor or SecretRedactor(redact_pii=True)
 
+    def _ensure_writable_path(self) -> Path:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8"):
+                pass
+            return self.path
+        except PermissionError:
+            fallback = Path(tempfile.gettempdir()) / "openremedy" / self.path.name
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            self.path = fallback
+            return fallback
+
     def record(self, trajectory: TrajectoryRecord) -> None:
         sanitized = self._sanitize(trajectory)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
+        target = self._ensure_writable_path()
+        with target.open("a", encoding="utf-8") as fh:
             fh.write(sanitized.model_dump_json() + "\n")
 
     def rewrite_all(self, records: list[TrajectoryRecord]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("w", encoding="utf-8") as fh:
+        target = self._ensure_writable_path()
+        with target.open("w", encoding="utf-8") as fh:
             for rec in records:
                 fh.write(self._sanitize(rec).model_dump_json() + "\n")
 

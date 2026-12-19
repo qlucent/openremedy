@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -62,9 +63,16 @@ class FixMemoryStore:
         existing_ids = {e.id for e in self.load_all()}
         if sanitized.id in existing_ids:
             return False
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(sanitized.model_dump_json() + "\n")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(sanitized.model_dump_json() + "\n")
+        except PermissionError:
+            fallback = Path(tempfile.gettempdir()) / "openremedy" / self.path.name
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            self.path = fallback
+            with fallback.open("a", encoding="utf-8") as fh:
+                fh.write(sanitized.model_dump_json() + "\n")
         return True
 
     def record_verified_patch(

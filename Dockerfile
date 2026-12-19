@@ -19,6 +19,7 @@ COPY --from=builder /wheels /wheels
 RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 
 WORKDIR /workspace
+RUN mkdir -p /workspace /data && chown -R openremedy:openremedy /workspace /data
 USER openremedy
 
 EXPOSE 8080
