@@ -42,70 +42,59 @@ Security teams already have plenty of scanners (**Trivy, CodeQL, Semgrep, Anchor
 
 ## Architecture & End-to-End Flow
 
-```mermaid
-flowchart TD
-    subgraph S1["1 · Ingest, Reachability, VEX & Ownership"]
-        SC["Scanners: SARIF · Trivy · Semgrep · Grype · Checkov"]
-        REACH["Static AST & govulncheck Reachability"]
-        VEX["OpenVEX / CycloneDX Filter"]
-        OWN["Ownership Graph: OCI · Backstage · asset-map · CODEOWNERS"]
-        GRP["Policy-as-Code · Semver · Deduplicator & Router"]
-        SC --> REACH --> VEX --> OWN --> GRP
-    end
-
-    subgraph S2["2 · Layered Remediation Engines"]
-        DET["Deterministic SCA & Monorepo Parent POM / Workspaces"]
-        INFRA["Dockerfile · IaC · Renovate · Copacetic"]
-        AST["AST Codemods: Semgrep Autofix · OpenRewrite"]
-        RED["Secret & PII Redaction Gate"]
-        AGT["Multi-Turn Repo-Aware LLM Agent"]
-        MEM["Fix-Memory RAG"]
-        GRP -->|"Package"| DET
-        GRP -->|"Container / IaC"| INFRA
-        GRP -->|"AST Rule"| AST
-        GRP -->|"SAST / Fallback"| RED --> AGT
-        MEM -.->|"Top-K Past Fixes"| AGT
-    end
-
-    subgraph S3["3 · Sandboxed Verification, PoC & Attestation"]
-        GUARD["Anti-Cheat & Secret-Leak Guard"]
-        SBX["Local · Docker · K8s Job Sandbox (+ Private Mirrors/CA)"]
-        POC["PoC-First SAST Verifier & Pre/Post Scanner Delta"]
-        ATT["in-toto v1 Proof-of-Closure Attestation"]
-        DET --> GUARD
-        INFRA --> GUARD
-        AST --> GUARD
-        AGT --> GUARD
-        GUARD --> SBX --> POC --> ATT
-        GUARD -->|"Policy Feedback"| AGT
-        SBX -->|"Build / Test / PoC Feedback"| AGT
-    end
-
-    subgraph S4["4 · Delivery, Control Plane & Continuous Learning"]
-        SCM["GitHub App / GHE PR · GitLab MR · CI Actions"]
-        SRV["FastAPI Control Plane · Background Worker · /metrics"]
-        OPS["Remote CI Watcher · Jira & Slack SLA Hooks"]
-        LEARN["sync-feedback · Rejection-to-OpenVEX · SFT/DPO/RLVR"]
-        ATT --> SCM
-        SCM --> SRV
-        SCM --> OPS --> LEARN
-        LEARN -->|"Promote Verified Fixes"| MEM
-        LEARN -.->|"Durable VEX"| VEX
-    end
-```
+<p align="center">
+  <img src="docs/screenshots/architecture-landscape.svg" alt="OpenRemedy Landscape End-to-End Remediation Architecture" width="100%" />
+</p>
 
 <details>
 <summary><strong>End-to-End Module Map</strong> (click to expand)</summary>
 
 | Stage | Modules | Responsibility |
 | :--- | :--- | :--- |
-| **1. Ingest & Triage** | `plugins/scanners/{sarif,trivy,semgrep,grype,checkov}.py`<br>`core/{reachability,vex,ownership,config,codeowners,grouper}.py` | Normalizes findings, computes Python/JS/TS/Java/Go AST & `govulncheck` reachability, applies OpenVEX/CycloneDX VEX suppression, resolves OCI/Backstage/asset-map/CODEOWNERS ownership, enforces `openremedy.yaml` & semver rules, and groups findings into 1 `FixUnit` per PR. |
-| **2. Propose Patch** | `plugins/fixers/{deterministic,dockerfile,iac,semgrep_autofix,openrewrite,renovate,copacetic,llm_agent,repo_tools}.py`<br>`core/redactor.py` | Runs deterministic & AST fixers first (Maven parent POM `<properties>`, `pyproject.toml`, Node/pnpm workspace overrides). Scrubs secrets/PII before calling the multi-turn repo-aware LLM agent enriched by `FixMemoryStore`. |
-| **3. Verify & Attest** | `core/{policy,verifier,poc_verifier}.py`<br>`ecosystems/detector.py`<br>`plugins/sandboxes/{local,docker,kubernetes}.py`<br>`telemetry/attestation.py` | Enforces anti-cheat & secret-leak diff policies, executes build/test/rescan in isolated sandboxes with custom CA & private registry mirrors, validates PoC exploit reproduction/mitigation, blocks High/Critical regressions, and emits `in-toto` Statement v1 attestations. |
-| **4. Deliver & Operate** | `plugins/scm/{github,gitlab,local_git}.py`, `core/{auth,ci_watcher,closure}.py`<br>`plugins/notifications/{jira,slack}.py`<br>`server/{app,store,worker}.py`<br>`action.yml`, `ci/gitlab-remediate.yml` | Authenticates via short-lived GitHub App tokens or file/env secret providers, opens PRs/MRs, processes queued jobs via `openremedy worker`, monitors remote CI checks (`watch-prs`), and drives Jira tickets & Slack SLA breach alerts. |
-| **5. Learn & Benchmark** | `telemetry/{trajectory,memory,feedback}.py`, `core/vex_generator.py`<br>`core/evaluator.py`, `benchmarks/{live_runner,patcheval}.py` | Syncs merged/rejected PR outcomes (`sync-feedback`), turns human rejections into OpenVEX v0.2.0 files, exports SFT/DPO/RLVR fine-tuning datasets, and benchmarks models across synthetic suites, live real-scanner OSS repos, and `PatchEval-Verified`. |
+| **1. Ingest & Triage** | `plugins/scanners/{sarif,trivy,semgrep,grype,checkov,gitleaks,prowler,spectral,ocsf}.py`<br>`core/{reachability,vex,ownership,config,codeowners,grouper}.py` | Normalizes 8-domain findings (including YAML commercial mappers for Wiz, Qualys, Tenable, Traceable, Akamai), computes AST & `govulncheck` reachability, applies OpenVEX/CycloneDX VEX suppression, resolves OCI/Backstage/asset-map/CODEOWNERS ownership, and groups findings into 1 `FixUnit` per PR. |
+| **2. Router & Blast Guard** | `core/{crown_jewels,impact,dep_graph,campaigns}.py` | Tags Tier-0/Tier-1 Crown Jewels, performs offline reverse-dependency & peer conflict analysis (`ImpactAnalyzer`), enforces mandatory Auto-Draft gating (`auto_draft_min_risk: medium`), and orchestrates canary-first Fleet Campaigns. |
+| **3. Layered Fixers** | `plugins/fixers/{deterministic,dockerfile,iac,semgrep_autofix,openrewrite,renovate,copacetic,llm_agent}.py`<br>`core/redactor.py` | Runs deterministic & AST fixers first across 9 package ecosystems, Dockerfiles, Terraform, K8s, OpenAPI, and GitHub Actions with **0 GPUs**. Scrubs secrets/PII before invoking the workspace-jailed multi-turn LLM agent enriched by `FixMemoryStore`. |
+| **4. Verify & Attest** | `core/{policy,verifier,poc_verifier}.py`<br>`plugins/sandboxes/{local,docker,kubernetes}.py`<br>`telemetry/attestation.py` | Enforces anti-cheat & secret-leak diff policies, executes build/test/rescan in isolated sandboxes with custom CA & private mirrors, validates PoC exploit mitigation, blocks regressions, and emits `in-toto` Statement v1 attestations. |
+| **5. Deliver, Control Plane & Learn** | `plugins/scm/{github,gitlab,local_git}.py`, `server/{app,store,ui,worker}.py`<br>`core/{reports,ci_watcher,sla}.py`, `telemetry/{trajectory,memory,feedback}.py` | Opens Shadow/Draft/Live PRs with embedded Mermaid blast-radius diagrams, serves the Enterprise Control Plane UI + embedded worker + custom PDF/MD/CSV/JSON reports, syncs human PR outcomes into Fix-Memory RAG & OpenVEX, and exports SFT/DPO/RLVR datasets. |
 
 </details>
+
+---
+
+## Enterprise Control Plane UI & Live Playground
+
+Launch the full Control Plane locally with **`openremedy serve --with-worker`** (`http://127.0.0.1:8080/ui`), or test **immediately with zero setup and zero retention** in the [**Live Browser Playground**](https://qlucent.github.io/openremedy/playground/).
+
+### 1. C-Level Exec View (Crown Jewels, Velocity & Toxic Combinations)
+Real-time executive intelligence beyond BAU vulnerability counts: **Crown Jewel Posture**, **MTTVP vs. Engineering Review Wait** (`Automated Patch Generation`, `Engineering Review / Merge Wait`, `PR Merge Approval Rate`, `Noisy Findings Eliminated`), per-team open PR wait bottlenecks (excluding unpushed Shadow Previews), **Risk-Acceptance Debt Ledger**, and **Toxic Combinations Spotlight**.
+
+<p align="center">
+  <img src="docs/screenshots/ciso-command-center.png" alt="OpenRemedy C-Level Exec View" width="100%" />
+</p>
+
+### 2. Factory-Style Isometric Dependency & Blast-Radius Graph
+Before any developer merges a remediation PR, inspect the **4-stage architectural blast-radius flow** (`Light Isometric` & `Dark Factory` themes), selective Fleet Flow expand/collapse, syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence** (automatically embedded in every opened PR).
+
+<p align="center">
+  <img src="docs/screenshots/dependency-graph.png" alt="OpenRemedy Isometric Dependency and Blast-Radius Graph" width="100%" />
+</p>
+
+### 3. War Room, Fleet Campaigns, Connectors & Custom Reports
+
+| Dedicated War Room (Live CVE & Zero-Day Search) | Interactive Fleet Campaigns (Canary Waves & Shadow/Draft/Live Modes) |
+| :---: | :---: |
+| <img src="docs/screenshots/war-room.png" alt="OpenRemedy War Room CVE Search" width="100%" /> | <img src="docs/screenshots/fleet-campaigns.png" alt="OpenRemedy Fleet Campaigns" width="100%" /> |
+| **Zero-Code Enterprise Connectors UI** | **Operations Reports Center & Custom Report Builder** |
+| <img src="docs/screenshots/connectors.png" alt="OpenRemedy Zero-Code Connectors" width="100%" /> | <img src="docs/screenshots/reports-center.png" alt="OpenRemedy Reports Center" width="100%" /> |
+
+### 4. Zero-Retention Live Browser Playground (Try on Your Own Repo in 5 Seconds)
+Visit [**qlucent.github.io/openremedy/playground/**](https://qlucent.github.io/openremedy/playground/) to evaluate OpenRemedy directly in your browser with **zero installation, zero backend, zero cookies, and zero data retention**:
+- **Public GitHub Repositories:** Paste any public GitHub repo URL (e.g. `qlucent/openremedy-demo-app`, `OWASP/NodeGoat`) to run real-time **OSV.dev** CVE detection, Dockerfile & GitHub Actions hardening checks, blast-radius patch diffs, Dependency Graph, War Room, and Printable PDF / Markdown / CSV reports.
+- **Private Repositories (Zero Upload):** Click **Drop / Upload Local Scan JSON** to load your own Trivy or SARIF file privately in browser memory (`FileReader`) — zero bytes leave your machine, and closing the tab (or clicking **Wipe Session**) clears 100% of session state.
+
+<p align="center">
+  <img src="docs/screenshots/live-playground.png" alt="OpenRemedy Live Zero-Retention Browser Playground" width="100%" />
+</p>
 
 ---
 
@@ -178,10 +167,13 @@ openremedy remediate \
 ### 4. Self-Host the Control Plane, Dashboard (`/ui`) & Workers
 
 ```bash
-# Local single-node (SQLite)
-openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db
-openremedy worker --db openremedy.db --poll-interval 5
-# Open http://127.0.0.1:8080/ui for the read-only control-plane dashboard
+# Local single-node (SQLite + Embedded Background Worker)
+openremedy serve --host 127.0.0.1 --port 8080 --db openremedy.db --with-worker
+# Open http://127.0.0.1:8080/ui for C-Level Exec View, War Room, Dependency Graph, Campaigns, Connectors & Reports
+
+# 1-Line Ephemeral Docker (zero local install — wipes on exit)
+docker run --rm -p 8080:8080 ghcr.io/qlucent/openremedy:latest \
+  serve --host 0.0.0.0 --port 8080 --with-worker
 
 # Multi-replica Docker Compose (PostgreSQL + API + Worker + Prometheus + optional demo webhook sink)
 docker compose --profile demo up --build --scale openremedy-worker=2

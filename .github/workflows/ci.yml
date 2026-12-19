@@ -39,3 +39,33 @@ jobs:
 
       - name: Run deterministic benchmark evaluation
         run: openremedy eval --benchmarks-dir benchmarks --sandbox local
+
+  docker-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build OpenRemedy Docker image
+        run: docker build -t openremedy:ci-test .
+
+      - name: Option 4 E2E — Ephemeral Docker Shadow Mode on sample repo
+        run: |
+          docker run --rm -v "$PWD/benchmarks/python-pkg-cve:/workspace" openremedy:ci-test \
+            remediate --repo /workspace --trivy /workspace/trivy.json \
+            --sandbox local --shadow-mode --shadow-report /tmp/shadow.md
+
+      - name: Option 4 E2E — Ephemeral Docker Control Plane UI + Embedded Worker
+        run: |
+          docker run -d --rm --name or-smoke -p 8080:8080 openremedy:ci-test \
+            serve --host 0.0.0.0 --port 8080 --with-worker --db /tmp/openremedy.db
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8080/healthz | grep -q '"worker_enabled":true'; then
+              echo "Healthz OK!"
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/ui | grep -q "C-Level Exec View"
+          docker stop or-smoke
