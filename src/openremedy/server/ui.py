@@ -798,7 +798,7 @@ def render_dashboard_html(
               <button class="btn" type="button" style="padding:5px 10px;font-size:12px;" onclick="openSelectedPRDrawer()">Full Impact Drawer &rarr;</button>
               <div class="seg-group">
                 <button id="theme-light-btn" class="seg-btn active" type="button" onclick="setGraphTheme('light')">Light Isometric</button>
-                <button id="theme-dark-btn" class="seg-btn" type="button" onclick="setGraphTheme('dark')">Dark Factory</button>
+                <button id="theme-dark-btn" class="seg-btn" type="button" onclick="setGraphTheme('dark')">Dark Isometric</button>
               </div>
             </div>
           </div>
@@ -1376,7 +1376,7 @@ def render_dashboard_html(
     warroom: ['War Room', 'Search any CVE, package, app, API, cloud rule, or zero-day across your fleet'],
     jewels: ['Crown Jewels', 'Business-critical asset registry with mandatory Tier-0/Tier-1 Auto-Draft guardrails'],
     overview: ['Platform Overview', 'Consolidated 8-domain remediation coverage, blast-radius guard & closed-loop telemetry'],
-    graph: ['Dependency & Blast-Radius Graph', 'Factory-style isometric architectural flow with expand/collapse and live Draft PR diff evidence'],
+    graph: ['Dependency & Blast-Radius Graph', 'Interactive 3D isometric architectural flow with expand/collapse and live Draft PR diff evidence'],
     prs: ['Pull Requests', 'Verified remediation PRs with full Blast Radius Impact Drawer and Focused Isometric Graph'],
     campaigns: ['Fleet Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers & CVE burn-down'],
     sla: ['SLA & Waivers', 'Policy-driven remediation deadlines and auditable expiring risk-acceptance waivers'],
@@ -1946,7 +1946,7 @@ def render_dashboard_html(
     if (emptyRow) emptyRow.style.display = shown === 0 && rows.length > 0 ? '' : 'none';
   }}
 
-  // --- ISOMETRIC FACTORY-STYLE DEPENDENCY GRAPH (FITS 100% INSIDE 800x475 VIEWBOX — ZERO CLIPPING!) ---
+  // --- ISOMETRIC DEPENDENCY GRAPH (FITS 100% INSIDE 800x475 VIEWBOX — ZERO CLIPPING!) ---
   let GRAPH_MODE = 'fleet';
   let GRAPH_THEME = 'light';
   let EXPANDED_REPO = null;
@@ -3052,7 +3052,7 @@ openremedy zero-day --query CVE-2024 --db openremedy.db --campaign-out zeroday.y
 
         <div id="doc-graph" class="doc-sec">
           <h2 style="margin-top:0;">4. Dependency Graph &amp; Suggested Draft PRs</h2>
-          <p style="color:var(--ink-2);">Open <strong>Dependency Graph</strong> for two clean views (with a Light Isometric / Dark Factory toggle):</p>
+          <p style="color:var(--ink-2);">Open <strong>Dependency Graph</strong> for two clean views (with a Light / Dark Isometric toggle):</p>
           <ul style="color:var(--ink-2);font-size:13px;">
             <li><strong>Fleet Flow (Expand / Collapse):</strong> Starts collapsed cleanly (<code>01 INGEST</code> &rarr; <code>02 ORCHESTRATOR</code> &rarr; <code>03 ASSETS</code>); click any 3D asset cube to expand only its Draft PR tray and impacted dependency rings.</li>
             <li><strong>Focused Draft PR Flow:</strong> Isolates a single PR (<code>01 VULN / DRAFT PR</code> &rarr; <code>02 TARGET ASSET</code> &rarr; <code>03 AFFECTED DEPS</code> &rarr; <code>04 CO-FIX / MERGE</code>) with the live <strong>Draft PR Diff</strong>, <strong>Impact &amp; Co-Fixes</strong>, and copyable <strong>Mermaid Evidence</strong> tabs on the right.</li>

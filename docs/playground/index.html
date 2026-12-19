@@ -242,7 +242,7 @@
             <div><h2 class="panel-title">Focused Draft PR Dependency &amp; Blast-Radius Flow</h2><div class="panel-sub">Select any remediation FixUnit to inspect its 4-stage blast-radius flow, live patch diff &amp; Mermaid evidence</div></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <select id="g-pr-sel" class="field-in" style="width:auto;min-width:240px;" onchange="renderGraph()"></select>
-              <button class="btn" id="g-theme-btn" onclick="toggleGraphTheme()">Dark Factory Mode</button>
+              <button class="btn" id="g-theme-btn" onclick="toggleGraphTheme()">Dark Isometric Mode</button>
             </div>
           </div>
           <div style="padding:14px 16px;" class="graph-grid">
@@ -309,7 +309,7 @@ const VIEW_META = {
   exec: ['C-Level Exec View', 'Crown Jewel posture, MTTVP vs. review wait bottlenecks & Toxic Combinations (in-memory session)'],
   warroom: ['War Room', 'Instant CVE, package & repository blast search across your live session'],
   jewels: ['Crown Jewels', 'Tag business-critical repositories to drive Tier-0/Tier-1 Executive scoring & Auto-Draft gates'],
-  graph: ['Dependency & Blast-Radius Graph', 'Factory-style isometric architectural flow with proposed patch diff & Mermaid evidence'],
+  graph: ['Dependency & Blast-Radius Graph', 'Interactive isometric architectural flow with proposed patch diff & Mermaid evidence'],
   prs: ['Pull Requests & Shadow Previews', 'Deterministic upgrades, Dockerfile/CI hardening & blast-radius impact inspection'],
   reports: ['Reports & Custom Exports', 'Client-side 1:1 Executive Board Brief (Print/PDF), Markdown & CSV exports'],
 };
@@ -696,7 +696,7 @@ function renderGraphSelect() {
 function focusGraph(id) { showView('graph'); document.getElementById('g-pr-sel').value = id; renderGraph(); }
 function toggleGraphTheme() {
   STATE.graphDark = !STATE.graphDark;
-  document.getElementById('g-theme-btn').textContent = STATE.graphDark ? 'Light Isometric Mode' : 'Dark Factory Mode';
+  document.getElementById('g-theme-btn').textContent = STATE.graphDark ? 'Light Isometric Mode' : 'Dark Isometric Mode';
   renderGraph();
 }
 

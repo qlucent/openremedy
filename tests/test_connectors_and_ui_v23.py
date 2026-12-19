@@ -134,7 +134,7 @@ def test_connectors_crud_test_and_enterprise_ui_v23(tmp_path: Path, monkeypatch)
                 "Platform Overview",
                 "Dependency Graph",
                 "Light Isometric",
-                "Dark Factory",
+                "Dark Isometric",
                 "Draft PR Diff",
                 "Connectors",
                 "Metrics &amp; Prometheus",

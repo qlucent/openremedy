@@ -72,11 +72,19 @@ Real-time executive intelligence beyond BAU vulnerability counts: **Crown Jewel 
   <img src="docs/screenshots/ciso-command-center.png" alt="OpenRemedy C-Level Exec View" width="100%" />
 </p>
 
-### 2. Factory-Style Isometric Dependency & Blast-Radius Graph
-Before any developer merges a remediation PR, inspect the **4-stage architectural blast-radius flow** (`Light Isometric` & `Dark Factory` themes), selective Fleet Flow expand/collapse, syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence** (automatically embedded in every opened PR).
+### 2. Interactive Isometric Dependency & Blast-Radius Graph
+Before any developer merges a remediation PR, inspect **both** the **Full Fleet Dependency Graph** (expand any repository asset cube to inspect its Draft PR tray and downstream dependency rings) and the **Focused Draft PR Flow** (`01 VULN / DRAFT PR` → `04 CO-FIX / MERGE`) with `Light` & `Dark Isometric` themes, syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence** (automatically embedded in every opened PR).
+
+**Full Fleet Dependency Graph (Expand / Collapse View — All Assets & Dependencies):**
 
 <p align="center">
-  <img src="docs/screenshots/dependency-graph.png" alt="OpenRemedy Isometric Dependency and Blast-Radius Graph" width="100%" />
+  <img src="docs/screenshots/dependency-graph-full.png" alt="OpenRemedy Full Fleet Dependency Graph View" width="100%" />
+</p>
+
+**Focused Draft PR Flow (Peer Conflicts, Co-Fix Checklist & Live Patch Diff):**
+
+<p align="center">
+  <img src="docs/screenshots/dependency-graph.png" alt="OpenRemedy Focused Draft PR Dependency and Blast-Radius Graph" width="100%" />
 </p>
 
 ### 3. War Room, Fleet Campaigns, Connectors & Custom Reports
@@ -397,32 +405,6 @@ Four public repositories validate the entire live remediation, real build/test v
    - **Root-Cause Routing on Online Boutique:** Collapsed `19 → 12` FixUnits (**7 duplicate PRs saved** across 4 shared upstream clusters: `gcr.io/distroless/static`, `python:3.15.3-alpine`, `alpine:3.25.0`, and `terraform-google-modules/project-factory`).
    - **Rollup PR Mode on NodeGoat:** Batched **7 non-critical, non-major npm upgrades** into **1 atomic Rollup PR** while keeping `CRITICAL` and major breaking jumps isolated.
    - **Runtime Exposure Enrichment on Online Boutique:** Auto-detected both internet-facing Kubernetes endpoints (`Ingress/frontend-ingress` and `LoadBalancer/frontend-external`) from real repo manifests.
-
----
-
-## Control Plane UI & Pre-PR Blast Radius Explorer
-
-Running `openremedy serve --host 127.0.0.1 --port 8080` launches a self-contained, air-gap-friendly Control Plane dashboard at **`/ui`** (zero Node build step or external CDNs). Below are real captures populated directly from live GitHub E2E runs:
-
-### Executive Summary & Control Plane Overview (`/ui`)
-*Two-pane enterprise console with left domain navigation, Remediation Posture gauge, domain readiness cards, scanner & integration coverage health, Pull Requests Requiring Attention, and a live Remediation Activity Feed:*
-
-![OpenRemedy Control Plane Dashboard](docs/screenshots/control-plane-dashboard.png)
-
-### Pre-PR Blast Radius & Dependency Impact Drawer (`Inspect Impact`)
-*Clicking any PR opens its offline dependency & runtime analysis—highlighting peer compatibility conflicts (`requests==2.28.0` vs `urllib3 2.8.0`), runtime side-effects, verified checks vs. blind spots, Proposed Patch Diff Viewer, and an interactive Pre-Merge Developer Checklist:*
-
-![OpenRemedy Blast Radius Impact Drawer](docs/screenshots/blast-radius-impact-drawer.png)
-
-### Fleet Remediation Campaigns (`/ui#campaigns`)
-*Canary-first Wave 0 gating, phased multi-repo waves, automatic failure-rate circuit breaker health, and live org-wide CVE burn-down across repositories:*
-
-![OpenRemedy Fleet Remediation Campaigns](docs/screenshots/fleet-campaigns.png)
-
-### SLA Compliance & Auditable Time-Bound Waivers (`/ui#sla`)
-*Policy-driven remediation deadlines (KEV 3d · Critical 7d · High 30d · Medium 90d), countdown tracking, and expiring risk acceptances that auto-resurface findings upon expiry:*
-
-![OpenRemedy SLA and Waivers](docs/screenshots/sla-waivers.png)
 
 ---
 

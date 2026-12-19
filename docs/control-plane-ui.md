@@ -27,7 +27,7 @@ Search any CVE, package, app, API, cloud rule, or zero-day across your fleet wit
 
 ## Isometric Dependency & Blast-Radius Graph (`/ui` → Dependency Graph)
 
-Factory-style 3D isometric flow with Light Isometric & Dark Factory themes, progressive Fleet Flow collapse/expand, Focused Draft PR 4-stage flow, live syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence**:
+Interactive 3D isometric flow with Light & Dark Isometric themes, progressive Fleet Flow collapse/expand, Focused Draft PR 4-stage flow, live syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence**:
 
 ![OpenRemedy Isometric Dependency Graph](screenshots/dependency-graph.png)
 
