@@ -1640,5 +1640,169 @@ def discover_cmd(
     )
 
 
+crown_jewel_app = typer.Typer(help="Manage business-critical Crown Jewel assets (Tier-0..Tier-3).")
+app.add_typer(crown_jewel_app, name="crown-jewel")
+
+
+@crown_jewel_app.command("add")
+def crown_jewel_add(
+    asset_key: str = typer.Option(..., "--asset", help="Repo URL/slug, API name, container image, or cloud account"),
+    name: str = typer.Option(..., "--name", help="Human-readable service/application name"),
+    tier: str = typer.Option("tier_0", "--tier", help="Business tier: tier_0 | tier_1 | tier_2 | tier_3"),
+    attribute: list[str] = typer.Option([], "--attr", help="Business attribute (e.g. internet-facing, pci-dss, pii)"),
+    owner: str = typer.Option("", "--owner", help="Primary executive/engineering owner"),
+    team: str = typer.Option("", "--team", help="Owning team name"),
+    domain: str = typer.Option("app", "--domain", help="Asset domain: app | api | cloud | container | data | identity"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite DB path"),
+) -> None:
+    """Tag an application, API, container, or cloud asset as a Crown Jewel."""
+    from openremedy.core.crown_jewels import BusinessTier
+    from openremedy.server.store import create_job_store
+
+    parsed_tier = BusinessTier(tier.lower())
+    store = create_job_store(db_path=db)
+    saved = store.upsert_crown_jewel(
+        {
+            "asset_key": asset_key,
+            "name": name,
+            "tier": parsed_tier.value,
+            "attributes": list(attribute),
+            "owner": owner,
+            "team": team,
+            "domain": domain,
+        }
+    )
+    console.print(
+        f"[bold green]Tagged Crown Jewel[/bold green] [cyan]{saved['id']}[/cyan] "
+        f"({saved['name']} -> {parsed_tier.label}, attrs={', '.join(saved['attributes']) or 'none'})"
+    )
+
+
+@crown_jewel_app.command("list")
+def crown_jewel_list(
+    tier: str | None = typer.Option(None, "--tier", help="Optional tier filter"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite DB path"),
+) -> None:
+    """List registered Crown Jewel assets."""
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db)
+    items = store.list_crown_jewels(tier=tier)
+    table = Table(title="OpenRemedy Crown Jewels Registry")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name")
+    table.add_column("Tier")
+    table.add_column("Attributes")
+    table.add_column("Owner")
+    table.add_column("Asset Key")
+    for item in items:
+        table.add_row(
+            item["id"],
+            item["name"],
+            item["tier"].upper(),
+            ", ".join(item["attributes"]) or "-",
+            item["owner"] or item["team"] or "-",
+            item["asset_key"],
+        )
+    console.print(table)
+
+
+@crown_jewel_app.command("import")
+def crown_jewel_import(
+    manifest: Path = typer.Option(..., "--file", help="YAML/JSON file of Crown Jewel asset definitions"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite DB path"),
+) -> None:
+    """Bulk-import Crown Jewel asset tags from a YAML/JSON file."""
+    from openremedy.core.crown_jewels import load_crown_jewels_file
+    from openremedy.server.store import create_job_store
+
+    assets = load_crown_jewels_file(manifest)
+    store = create_job_store(db_path=db)
+    for a in assets:
+        store.upsert_crown_jewel(a.model_dump())
+    console.print(f"[bold green]Imported {len(assets)} Crown Jewel asset(s)[/bold green] from {manifest}")
+
+
+@app.command("zero-day")
+def zero_day_cmd(
+    query: str = typer.Option(..., "--query", "-q", help="CVE ID, package name, or keyword (e.g. CVE-2026-12345 or openssl)"),
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite DB path"),
+    campaign_out: Path | None = typer.Option(None, "--campaign-out", help="Optional path to save suggested Canary Campaign YAML"),
+) -> None:
+    """Zero-Day War Room: instantly check which Crown Jewels are exposed and generate a Canary Campaign."""
+    import yaml as _yaml
+
+    from openremedy.core.crown_jewels import CrownJewelAsset, query_zero_day_exposure
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db)
+    prs = store.list_prs(limit=500)
+    jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+    res = query_zero_day_exposure(query, prs, jewels)
+    console.print(
+        f"[bold]Zero-Day Exposure for '{res['query']}':[/bold] "
+        f"[red]{res['crown_jewels_affected']} Crown Jewel(s)[/red] | "
+        f"[yellow]{res['internet_facing_affected']} Internet-Facing[/yellow] | "
+        f"[green]{res['verified_prs_ready']} Verified Fix(es) Ready[/green] "
+        f"across {res['unique_repos_affected']} repo(s)"
+    )
+    table = Table(title=f"Zero-Day Impact: {res['query']}")
+    table.add_column("Asset", style="cyan")
+    table.add_column("Tier")
+    table.add_column("Internet")
+    table.add_column("FixUnit")
+    table.add_column("Severity")
+    table.add_column("Owner")
+    for item in res["items"]:
+        table.add_row(
+            item["asset_name"],
+            item["tier_label"],
+            "YES" if item["internet_facing"] else "no",
+            str(item["fix_unit_id"]),
+            str(item["severity"]).upper(),
+            item["owner"],
+        )
+    console.print(table)
+    if campaign_out is not None and res["suggested_campaign"] is not None:
+        campaign_out.parent.mkdir(parents=True, exist_ok=True)
+        campaign_out.write_text(_yaml.safe_dump(res["suggested_campaign"], sort_keys=False), encoding="utf-8")
+        console.print(f"[green]Wrote emergency Canary Campaign manifest to {campaign_out}[/green]")
+
+
+@app.command("executive-brief")
+def executive_brief_cmd(
+    db: Path = typer.Option(Path("openremedy.db"), "--db", help="Control plane SQLite DB path"),
+    markdown_out: Path | None = typer.Option(None, "--out", help="Write Board/CISO Executive Brief Markdown"),
+    html_out: Path | None = typer.Option(None, "--html-out", help="Write printable HTML-to-PDF Executive Brief"),
+) -> None:
+    """Generate a 1-page CISO / CTO Executive Security & Remediation Brief."""
+    from openremedy.core.crown_jewels import (
+        CrownJewelAsset,
+        compute_executive_summary,
+        render_executive_brief_html,
+        render_executive_brief_markdown,
+    )
+    from openremedy.core.sla import WaiverRecord
+    from openremedy.server.store import create_job_store
+
+    store = create_job_store(db_path=db)
+    prs = store.list_prs(limit=500)
+    jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+    waivers = [WaiverRecord.model_validate(w) for w in store.list_waivers(limit=500)]
+    campaigns = store.list_campaigns(limit=200)
+    summary = compute_executive_summary(prs, jewels, waivers, campaigns, store.compute_metrics())
+    md = render_executive_brief_markdown(summary)
+    if markdown_out is not None:
+        markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        markdown_out.write_text(md, encoding="utf-8")
+        console.print(f"[green]Wrote Executive Brief Markdown to {markdown_out}[/green]")
+    if html_out is not None:
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(render_executive_brief_html(summary), encoding="utf-8")
+        console.print(f"[green]Wrote printable Executive Brief HTML to {html_out}[/green]")
+    if markdown_out is None and html_out is None:
+        console.print(md)
+
+
 if __name__ == "__main__":
     app()

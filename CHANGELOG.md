@@ -2,6 +2,13 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.2.0] - 2026-12-19
+
+### Added — Executive Intelligence, Crown Jewels & Interactive Dependency Graph
+- **Crown Jewels Registry (`core/crown_jewels.py`, `openremedy crown-jewel`, `/api/v1/crown-jewels`, `/ui` Crown Jewels):** Tag business-critical apps, APIs, containers, and cloud assets (`Tier-0`..`Tier-3`) with attributes (`internet-facing`, `pci-dss`, `pii`, `auth-idp`, `revenue-critical`), enforcing mandatory Auto-Draft guardrails and tighter SLAs across SQLite and PostgreSQL.
+- **CISO / CTO Executive Command Center (`/api/v1/executive/summary`, `/api/v1/executive/brief`, `/ui` CISO / CTO Command):** Decision-grade executive views beyond BAU coverage: Crown Jewel Posture, **Toxic Combinations Spotlight**, **Zero-Day War Room** (`openremedy zero-day` + 1-click Canary Campaign launch), **CTO Engineering Velocity** (`MTTVP` vs. `MTTM` bottleneck split, merge/revert rate, estimated engineering hours saved), **Waiver Debt Ledger**, and **1-Click Board Brief Export** (printable HTML-to-PDF & Markdown).
+- **Interactive Dependency & Blast-Radius Graph (`core/dep_graph.py`, `/api/v1/graph/topology`, `/api/v1/prs/{id}/graph`, `/ui` Dependency Graph):** Air-gapped interactive SVG Dependency Graph Explorer (Fleet Topology + per-PR Blast Radius with zoom, Node Inspector, and copyable Mermaid), offline lockfile/Dockerfile graph parsing, plus automatic **Mermaid Blast-Radius Dependency Graphs** embedded in every GitHub/GitLab Pull Request description.
+
 ## [2.1.0] - 2026-12-19
 
 ### Added — Enterprise Plug-and-Play Integration Suite (6 Pillars)

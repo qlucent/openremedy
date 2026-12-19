@@ -14,6 +14,15 @@ from pydantic import BaseModel, Field
 
 from openremedy import __version__
 from openremedy.core.campaigns import CampaignController, CampaignSpec
+from openremedy.core.crown_jewels import (
+    BusinessTier,
+    CrownJewelAsset,
+    compute_executive_summary,
+    query_zero_day_exposure,
+    render_executive_brief_html,
+    render_executive_brief_markdown,
+)
+from openremedy.core.dep_graph import build_fleet_topology_graph, build_pr_blast_graph
 from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
 from openremedy.server.auth import EnterpriseAuthGuard, Role
 from openremedy.server.store import create_job_store
@@ -52,6 +61,26 @@ class CreateWaiverRequest(BaseModel):
     approved_by: str
     ticket_id: str = ""
     expires_at: str
+
+
+class UpsertCrownJewelRequest(BaseModel):
+    asset_key: str
+    name: str
+    tier: BusinessTier = BusinessTier.TIER_0
+    attributes: list[str] = Field(default_factory=list)
+    owner: str = ""
+    team: str = ""
+    domain: str = "app"
+    require_draft_pr: bool = True
+    sla_override_hours: dict[str, int] = Field(default_factory=dict)
+    notes: str = ""
+    source: str = "manual"
+
+
+class ZeroDayCampaignRequest(BaseModel):
+    query: str
+    canary_count: int = 1
+    wave_size: int = 5
 
 
 def create_app(
@@ -366,6 +395,108 @@ def create_app(
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
+
+    # --- Crown Jewels Registry, Executive CISO/CTO Intelligence, Zero-Day War Room & Visual Dependency Graph ---
+    @app.get("/api/v1/crown-jewels")
+    def list_crown_jewels(tier: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        return store.list_crown_jewels(tier=tier, limit=limit)
+
+    @app.post("/api/v1/crown-jewels", status_code=201)
+    def upsert_crown_jewel(req: UpsertCrownJewelRequest, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        saved = store.upsert_crown_jewel(req.model_dump())
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="crown_jewel.upserted",
+            resource_type="crown_jewel",
+            resource_id=saved["id"],
+            details={"asset_key": saved["asset_key"], "tier": saved["tier"]},
+        )
+        return saved
+
+    @app.delete("/api/v1/crown-jewels/{asset_id}")
+    def delete_crown_jewel(asset_id: str, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.ADMIN)
+        deleted = store.delete_crown_jewel(asset_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Crown Jewel asset not found")
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="crown_jewel.deleted",
+            resource_type="crown_jewel",
+            resource_id=asset_id,
+        )
+        return {"deleted": True, "id": asset_id}
+
+    def _hydrate_executive_inputs() -> tuple[list[dict[str, Any]], list[CrownJewelAsset], list[WaiverRecord], list[dict[str, Any]], dict[str, Any]]:
+        prs = store.list_prs(limit=500)
+        jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+        waivers = [WaiverRecord.model_validate(w) for w in store.list_waivers(limit=500)]
+        campaigns = store.list_campaigns(limit=200)
+        m = store.compute_metrics()
+        return prs, jewels, waivers, campaigns, m
+
+    @app.get("/api/v1/executive/summary")
+    def executive_summary() -> dict[str, Any]:
+        prs, jewels, waivers, campaigns, m = _hydrate_executive_inputs()
+        return compute_executive_summary(prs, jewels, waivers, campaigns, m)
+
+    @app.get("/api/v1/executive/zero-day")
+    def executive_zero_day(q: str = "") -> dict[str, Any]:
+        prs = store.list_prs(limit=500)
+        jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+        return query_zero_day_exposure(q, prs, jewels)
+
+    @app.post("/api/v1/executive/zero-day/launch-campaign", status_code=201)
+    def launch_zero_day_campaign(req: ZeroDayCampaignRequest, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        prs = store.list_prs(limit=500)
+        jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+        exposure = query_zero_day_exposure(req.query, prs, jewels)
+        suggested = exposure.get("suggested_campaign")
+        if not suggested:
+            raise HTTPException(status_code=404, detail=f"No exposed repositories matched query '{req.query}'.")
+        suggested["rollout"]["canary_count"] = max(0, req.canary_count)
+        suggested["rollout"]["wave_size"] = max(1, req.wave_size)
+        spec = CampaignSpec.model_validate(suggested)
+        created = CampaignController(store).create_campaign(spec)
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="campaign.zeroday_launched",
+            resource_type="campaign",
+            resource_id=created["id"],
+            details={"query": req.query, "repos": len(spec.repos)},
+        )
+        return created
+
+    @app.get("/api/v1/executive/brief")
+    def executive_brief(format: str = "html") -> Response:
+        prs, jewels, waivers, campaigns, m = _hydrate_executive_inputs()
+        summary = compute_executive_summary(prs, jewels, waivers, campaigns, m)
+        if format.lower() in {"md", "markdown"}:
+            return Response(
+                content=render_executive_brief_markdown(summary),
+                media_type="text/markdown; charset=utf-8",
+            )
+        return HTMLResponse(content=render_executive_brief_html(summary))
+
+    @app.get("/api/v1/graph/topology")
+    def graph_topology() -> dict[str, Any]:
+        prs = store.list_prs(limit=200)
+        jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+        return build_fleet_topology_graph(prs, jewels).to_dict()
+
+    @app.get("/api/v1/prs/{fix_unit_id}/graph")
+    def pr_blast_graph(fix_unit_id: str) -> dict[str, Any]:
+        prs = store.list_prs(limit=500)
+        jewels = [CrownJewelAsset.model_validate(j) for j in store.list_crown_jewels(limit=500)]
+        matched = next((p for p in prs if str(p.get("fix_unit_id")) == fix_unit_id), None)
+        if matched is None:
+            raise HTTPException(status_code=404, detail=f"PR for FixUnit '{fix_unit_id}' not found")
+        return build_pr_blast_graph(matched, jewels).to_dict()
 
     @app.post("/webhooks/github")
     async def github_webhook(

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from openremedy.core.codeowners import CodeOwnersMatcher
 from openremedy.core.config import OpenRemedyConfig, SemverAction, classify_semver_bump
+from openremedy.core.crown_jewels import CrownJewelAsset, match_crown_jewel
 from openremedy.core.grouper import group_findings
 from openremedy.core.impact import ImpactAnalyzer
 from openremedy.core.models import (
@@ -63,6 +64,7 @@ class RemediationOrchestrator:
         config: OrchestratorConfig | None = None,
         poc_provider: Callable[[FixUnit, Path], SecurityPoC | None] | None = None,
         ownership_resolver: OwnershipResolver | None = None,
+        crown_jewels: list[CrownJewelAsset] | None = None,
     ) -> None:
         self.fixers = fixers
         self.sandbox = sandbox
@@ -75,6 +77,7 @@ class RemediationOrchestrator:
         self.poc_provider = poc_provider
         self.poc_verifier = PoCVerifier()
         self.ownership_resolver = ownership_resolver
+        self.crown_jewels = crown_jewels or []
         self.impact_analyzer = ImpactAnalyzer()
 
     def plan(self, findings: list[Finding]) -> list[FixUnit]:
@@ -312,7 +315,15 @@ class RemediationOrchestrator:
                         owner=owner,
                     )
                     patch = patch.model_copy(update={"impact": impact})
-                    unit_draft = effective_draft or self.policy_config.should_draft_for_impact(impact.risk_level)
+                    matched_jewel = match_crown_jewel(unit.repo_url, self.crown_jewels)
+                    jewel_forces_draft = bool(
+                        matched_jewel and matched_jewel.tier.is_crown_jewel and matched_jewel.require_draft_pr
+                    )
+                    unit_draft = (
+                        effective_draft
+                        or jewel_forces_draft
+                        or self.policy_config.should_draft_for_impact(impact.risk_level)
+                    )
                     if self.config.shadow_mode:
                         pr_url = None
                     else:

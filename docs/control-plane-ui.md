@@ -17,6 +17,18 @@ Set `OPENREMEDY_DATABASE_URL=postgresql://...` for multi-replica PostgreSQL depl
 
 ![OpenRemedy Control Plane Dashboard](screenshots/control-plane-dashboard.png)
 
+## CISO / CTO Command Center & Zero-Day War Room (`/ui` → CISO / CTO Command)
+
+Track Crown Jewel posture, Toxic Combinations, Zero-Day instant blast queries with 1-click Canary Campaign launch, CTO engineering velocity (`MTTVP` vs. `MTTM`), and 1-click Board Brief exports:
+
+![OpenRemedy CISO and CTO Command Center](screenshots/ciso-command-center.png)
+
+## Interactive Dependency & Blast-Radius Graph (`/ui` → Dependency Graph)
+
+Trace breaking peer conflicts, affected files, and Crown Jewel blast radius across your fleet using the air-gapped SVG Graph Explorer (with copyable Mermaid diagrams):
+
+![OpenRemedy Interactive Dependency Graph](screenshots/dependency-graph.png)
+
 ## Pre-PR Blast Radius & Proposed Patch Diff Drawer
 
 Click **Inspect Impact** on any PR to review peer conflicts, runtime warnings, impacted call-sites, verified checks vs. blind spots, an interactive Pre-Merge Checklist, and a syntax-highlighted unified diff:
@@ -59,4 +71,9 @@ openremedy remediate --repo . --reports-dir ./openremedy-reports \
 | `POST /api/v1/campaigns/{id}/{advance\|pause\|resume\|abort}` | Bearer | Control phased rollout waves & circuit breakers |
 | `POST /api/v1/waivers` · `GET /api/v1/waivers` · `POST /api/v1/waivers/{id}/revoke` | Bearer (POST) | Manage auditable time-bound waivers |
 | `GET /api/v1/sla/summary` | Public | Live SLA compliance & breach summary |
+| `GET /api/v1/crown-jewels` · `POST /api/v1/crown-jewels` · `DELETE /api/v1/crown-jewels/{id}` | Operator/Admin | Tag & manage business-critical Crown Jewel assets |
+| `GET /api/v1/executive/summary` · `GET /api/v1/executive/brief` | Public | CISO/CTO Command Center KPIs & Board Brief (`html` / `markdown`) |
+| `GET /api/v1/executive/zero-day?q=...` · `POST /api/v1/executive/zero-day/launch-campaign` | Operator (POST) | Zero-Day Crown Jewel blast query & 1-click Canary Campaign launch |
+| `GET /api/v1/graph/topology` · `GET /api/v1/prs/{fix_unit_id}/graph` | Public | Fleet topology & per-PR blast-radius dependency graph JSON + Mermaid |
+| `GET /api/v1/audit` | Viewer+ | Query immutable enterprise audit trail |
 | `POST /webhooks/github` · `POST /webhooks/gitlab` | HMAC / Token | Auto-sync PR merges/rejections & enqueue alert jobs |

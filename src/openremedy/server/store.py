@@ -116,6 +116,23 @@ class JobStore:
                     details_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS crown_jewels (
+                    id TEXT PRIMARY KEY,
+                    asset_key TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    tier TEXT NOT NULL DEFAULT 'tier_0',
+                    attributes_json TEXT NOT NULL DEFAULT '[]',
+                    owner TEXT NOT NULL DEFAULT '',
+                    team TEXT NOT NULL DEFAULT '',
+                    domain TEXT NOT NULL DEFAULT 'app',
+                    require_draft_pr INTEGER NOT NULL DEFAULT 1,
+                    sla_override_json TEXT NOT NULL DEFAULT '{}',
+                    notes TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             existing_cols = {
@@ -539,6 +556,85 @@ class JobStore:
             for r in rows
         ]
 
+    def upsert_crown_jewel(self, asset: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        asset_id = str(asset.get("id") or f"CJ-{uuid.uuid4().hex[:8].upper()}")
+        asset_key = str(asset["asset_key"]).strip()
+        name = str(asset.get("name") or asset_key)
+        tier = str(asset.get("tier") or "tier_0")
+        attributes = list(asset.get("attributes") or [])
+        owner = str(asset.get("owner") or "")
+        team = str(asset.get("team") or "")
+        domain = str(asset.get("domain") or "app")
+        require_draft_pr = 1 if asset.get("require_draft_pr", True) else 0
+        sla_override = dict(asset.get("sla_override_hours") or {})
+        notes = str(asset.get("notes") or "")
+        source = str(asset.get("source") or "manual")
+        with self._connect() as conn:
+            existing = conn.execute("SELECT id, created_at FROM crown_jewels WHERE asset_key = ?", (asset_key,)).fetchone()
+            created_at = existing["created_at"] if existing else now
+            if existing:
+                asset_id = existing["id"]
+            conn.execute(
+                """
+                INSERT INTO crown_jewels
+                (id, asset_key, name, tier, attributes_json, owner, team, domain, require_draft_pr, sla_override_json, notes, source, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(asset_key) DO UPDATE SET
+                    name = excluded.name,
+                    tier = excluded.tier,
+                    attributes_json = excluded.attributes_json,
+                    owner = excluded.owner,
+                    team = excluded.team,
+                    domain = excluded.domain,
+                    require_draft_pr = excluded.require_draft_pr,
+                    sla_override_json = excluded.sla_override_json,
+                    notes = excluded.notes,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    asset_id,
+                    asset_key,
+                    name,
+                    tier,
+                    json.dumps(attributes),
+                    owner,
+                    team,
+                    domain,
+                    require_draft_pr,
+                    json.dumps(sla_override),
+                    notes,
+                    source,
+                    created_at,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM crown_jewels WHERE asset_key = ?", (asset_key,)).fetchone()
+        return _row_to_crown_jewel(row)
+
+    def list_crown_jewels(self, tier: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if tier:
+                rows = conn.execute(
+                    "SELECT * FROM crown_jewels WHERE tier = ? ORDER BY name ASC LIMIT ?",
+                    (tier, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM crown_jewels ORDER BY tier ASC, name ASC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [_row_to_crown_jewel(r) for r in rows]
+
+    def delete_crown_jewel(self, asset_id_or_key: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM crown_jewels WHERE id = ? OR asset_key = ?",
+                (asset_id_or_key, asset_id_or_key),
+            )
+            return cur.rowcount > 0
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
@@ -554,6 +650,26 @@ class JobStore:
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
+
+
+def _row_to_crown_jewel(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    return {
+        "id": raw["id"],
+        "asset_key": raw["asset_key"],
+        "name": raw["name"],
+        "tier": raw.get("tier", "tier_0"),
+        "attributes": _load_json_field(raw.get("attributes_json"), []),
+        "owner": raw.get("owner", ""),
+        "team": raw.get("team", ""),
+        "domain": raw.get("domain", "app"),
+        "require_draft_pr": bool(raw.get("require_draft_pr", True)),
+        "sla_override_hours": _load_json_field(raw.get("sla_override_json"), {}),
+        "notes": raw.get("notes", ""),
+        "source": raw.get("source", "manual"),
+        "created_at": raw.get("created_at", ""),
+        "updated_at": raw.get("updated_at", ""),
+    }
 
 
 def _row_to_pr(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -772,6 +888,26 @@ class PostgresJobStore:
                         resource_id TEXT NOT NULL DEFAULT '',
                         details_json TEXT NOT NULL DEFAULT '{}',
                         created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS crown_jewels (
+                        id TEXT PRIMARY KEY,
+                        asset_key TEXT NOT NULL UNIQUE,
+                        name TEXT NOT NULL,
+                        tier TEXT NOT NULL DEFAULT 'tier_0',
+                        attributes_json TEXT NOT NULL DEFAULT '[]',
+                        owner TEXT NOT NULL DEFAULT '',
+                        team TEXT NOT NULL DEFAULT '',
+                        domain TEXT NOT NULL DEFAULT 'app',
+                        require_draft_pr INTEGER NOT NULL DEFAULT 1,
+                        sla_override_json TEXT NOT NULL DEFAULT '{}',
+                        notes TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'manual',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
                     );
                     """
                 )
@@ -1216,6 +1352,87 @@ class PostgresJobStore:
             }
             for r in rows
         ]
+
+    def upsert_crown_jewel(self, asset: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        asset_id = str(asset.get("id") or f"CJ-{uuid.uuid4().hex[:8].upper()}")
+        asset_key = str(asset["asset_key"]).strip()
+        name = str(asset.get("name") or asset_key)
+        tier = str(asset.get("tier") or "tier_0")
+        attributes = list(asset.get("attributes") or [])
+        owner = str(asset.get("owner") or "")
+        team = str(asset.get("team") or "")
+        domain = str(asset.get("domain") or "app")
+        require_draft_pr = 1 if asset.get("require_draft_pr", True) else 0
+        sla_override = dict(asset.get("sla_override_hours") or {})
+        notes = str(asset.get("notes") or "")
+        source = str(asset.get("source") or "manual")
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, created_at FROM crown_jewels WHERE asset_key = %s", (asset_key,))
+                existing = cur.fetchone()
+                created_at = existing["created_at"] if existing else now
+                if existing:
+                    asset_id = existing["id"]
+                cur.execute(
+                    """
+                    INSERT INTO crown_jewels
+                    (id, asset_key, name, tier, attributes_json, owner, team, domain, require_draft_pr, sla_override_json, notes, source, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT(asset_key) DO UPDATE SET
+                        name = EXCLUDED.name,
+                        tier = EXCLUDED.tier,
+                        attributes_json = EXCLUDED.attributes_json,
+                        owner = EXCLUDED.owner,
+                        team = EXCLUDED.team,
+                        domain = EXCLUDED.domain,
+                        require_draft_pr = EXCLUDED.require_draft_pr,
+                        sla_override_json = EXCLUDED.sla_override_json,
+                        notes = EXCLUDED.notes,
+                        source = EXCLUDED.source,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (
+                        asset_id,
+                        asset_key,
+                        name,
+                        tier,
+                        json.dumps(attributes),
+                        owner,
+                        team,
+                        domain,
+                        require_draft_pr,
+                        json.dumps(sla_override),
+                        notes,
+                        source,
+                        created_at,
+                        now,
+                    ),
+                )
+                cur.execute("SELECT * FROM crown_jewels WHERE asset_key = %s", (asset_key,))
+                row = cur.fetchone()
+            conn.commit()
+        return _row_to_crown_jewel(row)
+
+    def list_crown_jewels(self, tier: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            if tier:
+                cur.execute("SELECT * FROM crown_jewels WHERE tier = %s ORDER BY name ASC LIMIT %s", (tier, limit))
+            else:
+                cur.execute("SELECT * FROM crown_jewels ORDER BY tier ASC, name ASC LIMIT %s", (limit,))
+            rows = cur.fetchall()
+        return [_row_to_crown_jewel(r) for r in rows]
+
+    def delete_crown_jewel(self, asset_id_or_key: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM crown_jewels WHERE id = %s OR asset_key = %s",
+                    (asset_id_or_key, asset_id_or_key),
+                )
+                ok = cur.rowcount > 0
+            conn.commit()
+            return ok
 
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:

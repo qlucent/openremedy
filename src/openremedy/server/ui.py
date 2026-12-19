@@ -586,6 +586,18 @@ def render_dashboard_html(
       <button class="nav-item active" type="button" data-nav="summary" onclick="showView('summary')">
         <span class="nav-left"><span class="nav-dot"></span>Executive Summary</span>
       </button>
+      <button class="nav-item" type="button" data-nav="ciso" onclick="showView('ciso')">
+        <span class="nav-left"><span class="nav-dot"></span>CISO / CTO Command</span>
+        <span class="nav-badge warn">EXEC</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="jewels" onclick="showView('jewels')">
+        <span class="nav-left"><span class="nav-dot"></span>Crown Jewels</span>
+        <span id="nav-cj-badge" class="nav-badge">T0/T1</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="graph" onclick="showView('graph')">
+        <span class="nav-left"><span class="nav-dot"></span>Dependency Graph</span>
+        <span class="nav-badge good">SVG</span>
+      </button>
       <button class="nav-item" type="button" data-nav="prs" onclick="showPRsFiltered('','')">
         <span class="nav-left"><span class="nav-dot"></span>Pull Requests</span>
         <span class="nav-badge">{total_prs}</span>
@@ -974,6 +986,167 @@ def render_dashboard_html(
           </div>
         </div>
       </section>
+
+      <!-- VIEW 7: CISO / CTO EXECUTIVE COMMAND CENTER -->
+      <section id="view-ciso" class="view-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:1rem;">
+          <div class="muted-txt">Decision-grade executive intelligence beyond BAU metrics: Crown Jewel posture, Toxic Combinations, Zero-Day War Room &amp; CTO engineering velocity.</div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <a class="btn" href="/api/v1/executive/brief?format=markdown" target="_blank" rel="noopener noreferrer">Download Markdown Brief</a>
+            <a class="btn btn-primary" href="/api/v1/executive/brief?format=html" target="_blank" rel="noopener noreferrer">Export Board Brief (Print / PDF) &#8599;</a>
+          </div>
+        </div>
+
+        <div id="ciso-kpis" class="metric-grid" style="margin-bottom:1.15rem;"></div>
+
+        <!-- Zero-Day Instant War Room -->
+        <div class="panel-card" style="margin-bottom:1.15rem;border-color:#fca5a5;">
+          <div class="panel-header" style="background:#fef2f2;">
+            <h2 style="color:#991b1b;">Zero-Day War Room &mdash; &ldquo;Are Our Crown Jewels Exposed Right Now?&rdquo;</h2>
+            <span class="panel-count" style="background:#fee2e2;color:#b91c1c;">INSTANT BLAST QUERY</span>
+          </div>
+          <div style="padding:1rem 1.2rem;">
+            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;align-items:center;margin-bottom:0.85rem;">
+              <input id="zd-input" class="top-search" style="flex:1;min-width:260px;" placeholder="Search CVE ID, package, or keyword (e.g. openssl, urllib3, CVE-2024, xstream)..." onkeydown="if(event.key==='Enter')runZeroDaySearch()" />
+              <button class="btn btn-primary" type="button" onclick="runZeroDaySearch()">Check Crown Jewel Exposure</button>
+              <button id="zd-launch-btn" class="btn" type="button" style="display:none;border-color:#dc2626;color:#b91c1c;" onclick="launchZeroDayCampaign()">1-Click Launch Canary Campaign</button>
+              <span id="zd-status" class="muted-txt" style="font-weight:600;"></span>
+            </div>
+            <div id="zd-results" class="muted-txt">Enter a CVE or package name above to pinpoint affected Crown Jewels, internet-facing exposure, and ready patches in &lt; 1s.</div>
+          </div>
+        </div>
+
+        <!-- Toxic Combinations Spotlight -->
+        <div class="panel-card" style="margin-bottom:1.15rem;">
+          <div class="panel-header">
+            <h2>Toxic Combinations Spotlight (Crown Jewel + Exposure + Exploitable + Fix Ready)</h2>
+            <span id="ciso-tox-count" class="panel-count">0 ACTIVE</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Business Asset</th><th>Severity</th><th>Blast Risk</th><th>Score</th><th>Attack-Path Risk Factors</th><th>Owner</th><th style="text-align:right;">Graph</th></tr>
+            </thead>
+            <tbody id="ciso-tox-tbody"><tr><td colspan="7" class="empty-row">Loading executive intelligence...</td></tr></tbody>
+          </table>
+        </div>
+
+        <!-- CTO Engineering Velocity & Waiver Debt Ledger -->
+        <div class="two-col" style="margin-bottom:1.15rem;">
+          <div class="panel-card">
+            <div class="panel-header">
+              <h2>CTO Engineering Velocity &amp; Bottleneck Split</h2>
+              <span class="panel-count">MTTVP vs. MTTM</span>
+            </div>
+            <div id="ciso-velocity-box" style="padding:1rem 1.2rem;"></div>
+          </div>
+          <div class="panel-card">
+            <div class="panel-header">
+              <h2>Risk-Acceptance / Waiver Debt Ledger</h2>
+              <span id="ciso-debt-count" class="panel-count">0 ACTIVE</span>
+            </div>
+            <table>
+              <thead><tr><th>Waiver</th><th>CVE / Rule</th><th>Asset</th><th>Approver</th><th>Expires</th></tr></thead>
+              <tbody id="ciso-debt-tbody"><tr><td colspan="5" class="empty-row">Loading ledger...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: CROWN JEWELS REGISTRY -->
+      <section id="view-jewels" class="view-section">
+        <div class="panel-card" style="margin-bottom:1.15rem;">
+          <div class="panel-header">
+            <h2>Tag Business-Critical Crown Jewel Asset</h2>
+            <span class="panel-count">TIER-0 / TIER-1 AUTO-DRAFT GUARDRAIL</span>
+          </div>
+          <div style="padding:1rem 1.2rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.6rem;align-items:end;">
+            <div>
+              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Asset Key (Repo URL / API / Cloud)</div>
+              <input id="cj-key" class="top-search" style="width:100%;" placeholder="https://github.com/org/payments-api" />
+            </div>
+            <div>
+              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Display Name</div>
+              <input id="cj-name" class="top-search" style="width:100%;" placeholder="Payments Checkout API" />
+            </div>
+            <div>
+              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Business Tier</div>
+              <select id="cj-tier" class="top-search" style="width:100%;">
+                <option value="tier_0">Tier-0 Crown Jewel</option>
+                <option value="tier_1">Tier-1 Mission Critical</option>
+                <option value="tier_2">Tier-2 Internal</option>
+                <option value="tier_3">Tier-3 Dev / Sandbox</option>
+              </select>
+            </div>
+            <div>
+              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Attributes (comma-separated)</div>
+              <input id="cj-attrs" class="top-search" style="width:100%;" value="internet-facing, pci-dss, revenue-critical" />
+            </div>
+            <div>
+              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Executive / Team Owner</div>
+              <input id="cj-owner" class="top-search" style="width:100%;" placeholder="vp-payments@company.com" />
+            </div>
+            <div style="display:flex;gap:0.45rem;align-items:center;">
+              <button class="btn btn-primary" type="button" onclick="saveCrownJewel()">+ Tag Crown Jewel</button>
+              <span id="cj-toast" class="muted-txt" style="font-weight:600;"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>Registered Crown Jewels &amp; Business-Critical Assets</h2>
+            <span id="cj-total-badge" class="panel-count">0 TAGGED</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Asset</th><th>Business Tier</th><th>Critical Attributes</th><th>Owner</th><th>Open Crit/High PRs</th><th>Posture</th><th style="text-align:right;">Action</th></tr>
+            </thead>
+            <tbody id="cj-tbody"><tr><td colspan="7" class="empty-row">Loading Crown Jewels...</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW 9: INTERACTIVE DEPENDENCY & BLAST-RADIUS GRAPH EXPLORER -->
+      <section id="view-graph" class="view-section">
+        <div class="panel-card" style="margin-bottom:1rem;">
+          <div class="panel-header" style="flex-wrap:wrap;gap:0.6rem;">
+            <div>
+              <h2 id="graph-title">Organization Dependency &amp; Blast-Radius Graph</h2>
+              <div id="graph-sub" class="muted-txt">Interactive visual topology (100% air-gapped SVG) &mdash; click any node to trace dependencies &amp; breaking conflicts</div>
+            </div>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+              <select id="graph-scope" class="top-search" style="width:260px;" onchange="loadSelectedGraph()">
+                <option value="__topology__">Org Fleet Topology (Domains &rarr; PRs &rarr; Crown Jewels)</option>
+              </select>
+              <button class="btn" type="button" onclick="zoomGraph(1.18)">Zoom +</button>
+              <button class="btn" type="button" onclick="zoomGraph(0.84)">Zoom &minus;</button>
+              <button class="btn" type="button" onclick="resetGraphZoom()">Reset</button>
+              <button class="btn btn-primary" type="button" onclick="copyGraphMermaid()">Copy Mermaid</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 290px;min-height:470px;">
+            <div style="background:#f8fafc;border-right:1px solid var(--border);overflow:auto;position:relative;">
+              <svg id="dep-graph-svg" width="960" height="470" style="display:block;min-width:100%;cursor:grab;"></svg>
+              <div style="position:absolute;bottom:10px;left:12px;display:flex;gap:0.55rem;flex-wrap:wrap;background:rgba(255,255,255,0.92);padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:0.72rem;">
+                <span><strong style="color:#d97706;">&#9679;</strong> Crown Jewel</span>
+                <span><strong style="color:#dc2626;">&#9679;</strong> Critical CVE / Breaking Conflict</span>
+                <span><strong style="color:#2563eb;">&#9679;</strong> Service / Domain</span>
+                <span><strong style="color:#4f46e5;">&#9679;</strong> Impacted File</span>
+                <span><strong style="color:#dc2626;">&minus; &minus; &rarr;</strong> Breaking Dependency</span>
+              </div>
+            </div>
+            <div id="graph-inspector" style="padding:1rem;background:#fff;overflow-y:auto;">
+              <div style="font-weight:700;color:var(--ink);margin-bottom:0.35rem;">Node Inspector</div>
+              <div class="muted-txt" style="margin-bottom:0.85rem;">Click any node on the canvas to inspect its risk tier, connected dependencies, and downstream blast radius.</div>
+              <div id="graph-node-detail"></div>
+              <div style="margin-top:1rem;">
+                <div style="font-size:0.74rem;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:4px;">PR-Ready Mermaid Diagram</div>
+                <pre id="graph-mermaid-pre" style="background:#0f172a;color:#e2e8f0;padding:0.65rem;border-radius:7px;font-size:0.7rem;overflow-x:auto;max-height:175px;margin:0;"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -987,6 +1160,7 @@ def render_dashboard_html(
           <div id="d-sub" class="drawer-sub"></div>
         </div>
         <div style="display:flex;gap:0.45rem;align-items:center;flex-shrink:0;">
+          <button id="d-graph-btn" class="btn" type="button" onclick="openDrawerPRGraph()" style="white-space:nowrap;">View Graph &rarr;</button>
           <a id="d-pr-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;white-space:nowrap;">Open PR &#8599;</a>
           <button class="btn" type="button" onclick="closeImpact()" style="white-space:nowrap;">Close</button>
         </div>
@@ -1002,7 +1176,10 @@ def render_dashboard_html(
     let activeSearch = '';
 
     const VIEW_META = {{
-      summary: ['Executive Summary', 'Evidence window: {esc(latest_ts)} · 4 security domains · Pre-PR Blast Radius active'],
+      summary: ['Executive Summary', 'Evidence window: {esc(latest_ts)} · 8 security domains · Pre-PR Blast Radius active'],
+      ciso: ['CISO / CTO Executive Command Center', 'Crown Jewel posture, Toxic Combinations, Zero-Day War Room & Engineering Velocity ROI'],
+      jewels: ['Crown Jewels Registry', 'Tag business-critical apps, APIs, containers & cloud assets for priority SLA and Zero-Day triage'],
+      graph: ['Interactive Dependency & Blast-Radius Graph', 'Visual dependency topology, breaking peer conflicts, shared base images & Crown Jewel impact'],
       prs: ['Pull Requests & Blast Radius Explorer', 'Click any PR to inspect dependency conflicts, code call-sites, runtime warnings, blind spots & merge checklist'],
       jobs: ['Jobs & Remediation Pipelines', 'Asynchronous remediation runs queued via GitHub/GitLab webhooks, CI workflows, or API'],
       campaigns: ['Fleet Remediation Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers, and org-wide CVE burn-down tracking'],
@@ -1069,6 +1246,358 @@ def render_dashboard_html(
       const meta = VIEW_META[viewName] || VIEW_META.summary;
       document.getElementById('page-title').textContent = meta[0];
       document.getElementById('page-sub').textContent = meta[1];
+      if (viewName === 'ciso') loadExecutiveCommand();
+      if (viewName === 'jewels') loadCrownJewels();
+      if (viewName === 'graph') initGraphExplorer();
+    }}
+
+    // --- CISO / CTO Executive Command Center & Zero-Day War Room ---
+    let LAST_ZD_QUERY = '';
+    function escHtml(s) {{
+      return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }}
+
+    async function loadExecutiveCommand() {{
+      try {{
+        const res = await fetch('/api/v1/executive/summary');
+        if (!res.ok) return;
+        const data = await res.json();
+        const cj = data.crown_jewel_posture || {{}};
+        const tox = data.toxic_combinations || {{}};
+        const cto = data.cto_velocity || {{}};
+        const debt = data.risk_acceptance_ledger || {{}};
+
+        const navBadge = document.getElementById('nav-cj-badge');
+        if (navBadge && cj.total_registered != null) navBadge.textContent = String(cj.total_registered);
+
+        document.getElementById('ciso-kpis').innerHTML = `
+          <div class="m-card" onclick="showView('jewels')">
+            <div class="m-label">Crown Jewel Posture</div>
+            <div class="m-val ${{cj.crown_jewels_exposed > 0 ? 'warn' : 'good'}}">${{cj.posture_score_pct ?? 100}}%</div>
+            <div class="m-sub">${{cj.crown_jewels_exposed || 0}} exposed &middot; ${{cj.tier_0_count || 0}} Tier-0 &middot; ${{cj.tier_1_count || 0}} Tier-1</div>
+          </div>
+          <div class="m-card">
+            <div class="m-label">Toxic Combinations</div>
+            <div class="m-val ${{tox.count > 0 ? 'crit' : 'good'}}">${{tox.count || 0}}</div>
+            <div class="m-sub">Crown Jewel + Exposed + Exploitable + Fix Ready</div>
+          </div>
+          <div class="m-card">
+            <div class="m-label">CTO Velocity (Eng Saved)</div>
+            <div class="m-val blue">${{cto.estimated_eng_hours_saved || 0}}h</div>
+            <div class="m-sub">${{cto.pr_merge_rate_pct || 0}}% merge &middot; ${{cto.pr_reject_revert_rate_pct || 0}}% reject/revert</div>
+          </div>
+          <div class="m-card">
+            <div class="m-label">MTTVP vs. MTTM Split</div>
+            <div class="m-val" style="font-size:1.35rem;">${{cto.mttvp_minutes_avg || 0}}m <span class="muted-txt" style="font-size:0.85rem;">vs</span> ${{cto.mttm_hours_avg || 0}}h</div>
+            <div class="m-sub">Auto-PR speed vs. human review merge time</div>
+          </div>
+        `;
+
+        document.getElementById('ciso-tox-count').textContent = (tox.count || 0) + ' ACTIVE';
+        const toxItems = tox.items || [];
+        document.getElementById('ciso-tox-tbody').innerHTML = toxItems.length ? toxItems.map((t) => `
+          <tr>
+            <td><strong>${{escHtml(t.asset_name)}}</strong><br><span class="muted-txt">${{escHtml(t.tier_label)}}</span></td>
+            <td><span class="tag risk-${{escHtml(t.severity)}}">${{escHtml(String(t.severity).toUpperCase())}}</span></td>
+            <td><span class="tag risk-${{escHtml(t.risk_level)}}">${{escHtml(String(t.risk_level).toUpperCase())}}</span>${{t.draft ? " <span class='tag draft'>DRAFT</span>" : ''}}</td>
+            <td><strong style="color:#b91c1c;">${{t.toxicity_score}}</strong>/100</td>
+            <td>${{(t.factors || []).map((f) => `<span class="tag ${{f.includes('CROWN') || f.includes('KEV') ? 'risk-critical' : f.includes('INTERNET') ? 'risk-high' : 'healthy'}}" style="margin:1px 2px;">${{escHtml(f)}}</span>`).join('')}}</td>
+            <td>${{escHtml(t.owner)}}</td>
+            <td style="text-align:right;"><button class="link-btn" type="button" onclick="openPRGraph('${{escHtml(t.fix_unit_id)}}')">Graph &rarr;</button></td>
+          </tr>
+        `).join('') : '<tr><td colspan="7" class="empty-row">No active Toxic Combinations on Crown Jewels.</td></tr>';
+
+        const bnecks = cto.team_bottlenecks || [];
+        document.getElementById('ciso-velocity-box').innerHTML = `
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:0.85rem;">
+            <div style="padding:0.7rem;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;">
+              <div class="muted-txt" style="font-weight:700;">SECURITY AUTOMATION (MTTVP)</div>
+              <div style="font-size:1.35rem;font-weight:800;color:#1d4ed8;">${{cto.mttvp_minutes_avg || 0}} min</div>
+              <div class="muted-txt">Verified sandbox patch opened</div>
+            </div>
+            <div style="padding:0.7rem;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa;">
+              <div class="muted-txt" style="font-weight:700;">ENGINEERING REVIEW (MTTM)</div>
+              <div style="font-size:1.35rem;font-weight:800;color:#c2410c;">${{cto.mttm_hours_avg || 0}} hrs</div>
+              <div class="muted-txt">${{cto.open_prs_waiting_review || 0}} open PR(s) awaiting review</div>
+            </div>
+          </div>
+          <div style="font-size:0.76rem;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:0.4rem;">Review Wait Bottlenecks by Owner</div>
+          ${{bnecks.length ? bnecks.map((b) => `
+            <div style="display:flex;justify-content:space-between;font-size:0.8rem;padding:0.32rem 0;border-bottom:1px solid var(--border);">
+              <span><strong>${{escHtml(b.owner)}}</strong> (${{b.open_prs}} open PRs)</span>
+              <span class="mono" style="color:#c2410c;">avg ${{b.avg_wait_hours}}h</span>
+            </div>
+          `).join('') : '<div class="muted-txt">No open PR review backlog.</div>'}}
+        `;
+
+        document.getElementById('ciso-debt-count').textContent = (debt.active_waivers || 0) + ' ACTIVE';
+        const dEntries = debt.entries || [];
+        document.getElementById('ciso-debt-tbody').innerHTML = dEntries.length ? dEntries.map((w) => `
+          <tr>
+            <td><span class="mono code-chip">${{escHtml(w.id)}}</span></td>
+            <td class="mono">${{escHtml(w.cve_or_rule_id)}}</td>
+            <td>${{escHtml(w.repo_url)}} ${{w.is_crown_jewel ? "<span class='tag risk-critical'>CROWN JEWEL</span>" : ''}}</td>
+            <td>${{escHtml(w.approved_by)}}</td>
+            <td class="mono" style="color:${{w.expiring_soon || w.expired ? '#b91c1c' : '#475569'}};">${{w.days_left}}d</td>
+          </tr>
+        `).join('') : '<tr><td colspan="5" class="empty-row">Zero active risk-acceptance waivers.</td></tr>';
+      }} catch (err) {{
+        console.error(err);
+      }}
+    }}
+
+    async function runZeroDaySearch() {{
+      const q = (document.getElementById('zd-input').value || '').trim();
+      if (!q) return;
+      LAST_ZD_QUERY = q;
+      const st = document.getElementById('zd-status');
+      const box = document.getElementById('zd-results');
+      const lbtn = document.getElementById('zd-launch-btn');
+      st.textContent = 'Scanning Crown Jewels & fleet PRs...';
+      try {{
+        const res = await fetch('/api/v1/executive/zero-day?q=' + encodeURIComponent(q));
+        const d = await res.json();
+        st.textContent = d.crown_jewels_affected + ' Crown Jewel(s) · ' + d.internet_facing_affected + ' internet-facing · ' + d.verified_prs_ready + ' verified fix(es) ready';
+        lbtn.style.display = d.suggested_campaign ? 'inline-flex' : 'none';
+        if (!d.items || !d.items.length) {{
+          box.innerHTML = '<div style="color:#15803d;font-weight:600;">No exposed assets or Crown Jewels matched "' + escHtml(q) + '".</div>';
+          return;
+        }}
+        box.innerHTML = `<table><thead><tr><th>Asset</th><th>Tier</th><th>Internet</th><th>FixUnit</th><th>Severity</th><th>Owner</th><th>Status</th></tr></thead><tbody>` +
+          d.items.map((it) => `<tr>
+            <td><strong>${{escHtml(it.asset_name)}}</strong></td>
+            <td><span class="tag ${{it.is_crown_jewel ? 'risk-critical' : 'muted'}}">${{escHtml(it.tier_label)}}</span></td>
+            <td>${{it.internet_facing ? '<span class="tag risk-high">EXPOSED</span>' : '<span class="muted-txt">internal</span>'}}</td>
+            <td><span class="mono code-chip">${{escHtml(it.fix_unit_id)}}</span></td>
+            <td><span class="tag risk-${{escHtml(it.severity)}}">${{escHtml(String(it.severity).toUpperCase())}}</span></td>
+            <td>${{escHtml(it.owner)}}</td>
+            <td>${{it.verified_patch_ready ? '<span class="tag healthy">PATCH READY</span>' : '<span class="tag draft">PENDING</span>'}}</td>
+          </tr>`).join('') + '</tbody></table>';
+      }} catch (err) {{
+        st.textContent = 'Error: ' + String(err);
+      }}
+    }}
+
+    async function launchZeroDayCampaign() {{
+      if (!LAST_ZD_QUERY) return;
+      const st = document.getElementById('zd-status');
+      st.textContent = 'Creating Canary Fleet Campaign...';
+      const res = await fetch('/api/v1/executive/zero-day/launch-campaign', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ query: LAST_ZD_QUERY }}),
+      }});
+      const data = await res.json();
+      if (res.ok) {{
+        st.style.color = '#15803d';
+        st.textContent = 'Launched Canary Campaign ' + data.id + ' (' + data.name + '). Opening Campaigns...';
+        setTimeout(() => location.reload(), 700);
+      }} else {{
+        st.style.color = '#b91c1c';
+        st.textContent = 'Failed: ' + (data.detail || res.status);
+      }}
+    }}
+
+    // --- Crown Jewels Registry ---
+    async function loadCrownJewels() {{
+      const res = await fetch('/api/v1/executive/summary');
+      if (!res.ok) return;
+      const data = await res.json();
+      const assets = (data.crown_jewel_posture && data.crown_jewel_posture.assets) || [];
+      document.getElementById('cj-total-badge').textContent = assets.length + ' TAGGED';
+      const navBadge = document.getElementById('nav-cj-badge');
+      if (navBadge) navBadge.textContent = String(assets.length);
+      document.getElementById('cj-tbody').innerHTML = assets.length ? assets.map((a) => `
+        <tr>
+          <td><strong>${{escHtml(a.name)}}</strong><br><span class="mono muted-txt">${{escHtml(a.asset_key)}}</span></td>
+          <td><span class="tag ${{a.tier === 'tier_0' ? 'risk-critical' : a.tier === 'tier_1' ? 'risk-high' : 'muted'}}">${{escHtml(a.tier_label)}}</span></td>
+          <td>${{(a.attributes || []).map((at) => `<span class="tag draft" style="margin:1px 2px;">${{escHtml(at)}}</span>`).join('') || '—'}}</td>
+          <td>${{escHtml(a.owner)}}</td>
+          <td class="mono">${{a.critical_high_open}} open (${{a.merged_prs}} merged)</td>
+          <td><span class="tag ${{a.status === 'at_risk' ? 'risk-critical' : 'healthy'}}">${{a.status === 'at_risk' ? 'AT RISK' : 'PROTECTED'}}</span></td>
+          <td style="text-align:right;"><button class="link-btn" type="button" onclick="deleteCrownJewel('${{escHtml(a.id)}}')">Remove</button></td>
+        </tr>
+      `).join('') : '<tr><td colspan="7" class="empty-row">No Crown Jewels tagged yet. Use the form above or <code>openremedy crown-jewel add</code>.</td></tr>';
+    }}
+
+    async function saveCrownJewel() {{
+      const toast = document.getElementById('cj-toast');
+      const key = (document.getElementById('cj-key').value || '').trim();
+      const name = (document.getElementById('cj-name').value || '').trim() || key;
+      const tier = document.getElementById('cj-tier').value;
+      const attrs = (document.getElementById('cj-attrs').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const owner = (document.getElementById('cj-owner').value || '').trim();
+      if (!key) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Asset Key required'; return; }}
+      const res = await fetch('/api/v1/crown-jewels', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ asset_key: key, name, tier, attributes: attrs, owner }}),
+      }});
+      if (res.ok) {{
+        toast.style.color = '#15803d';
+        toast.textContent = 'Tagged!';
+        document.getElementById('cj-key').value = '';
+        document.getElementById('cj-name').value = '';
+        loadCrownJewels();
+      }} else {{
+        const d = await res.json();
+        toast.style.color = '#b91c1c';
+        toast.textContent = d.detail || 'Error';
+      }}
+    }}
+
+    async function deleteCrownJewel(id) {{
+      const res = await fetch('/api/v1/crown-jewels/' + encodeURIComponent(id), {{ method: 'DELETE' }});
+      if (res.ok) loadCrownJewels();
+    }}
+
+    // --- Interactive Air-Gapped SVG Dependency & Blast-Radius Graph Explorer ---
+    let GRAPH_ZOOM = 1.0;
+    let CURRENT_GRAPH = null;
+
+    function initGraphExplorer() {{
+      const sel = document.getElementById('graph-scope');
+      if (sel && sel.options.length === 1) {{
+        PRS.forEach((p) => {{
+          const opt = document.createElement('option');
+          opt.value = p.fix_unit_id;
+          opt.textContent = 'PR Blast Radius: ' + p.fix_unit_id + ' (' + String(p.risk_level || 'low').toUpperCase() + ')';
+          sel.appendChild(opt);
+        }});
+      }}
+      loadSelectedGraph();
+    }}
+
+    function openPRGraph(fixUnitId) {{
+      showView('graph');
+      const sel = document.getElementById('graph-scope');
+      if (sel) {{
+        initGraphExplorer();
+        sel.value = fixUnitId;
+        loadSelectedGraph();
+      }}
+    }}
+
+    async function loadSelectedGraph() {{
+      const sel = document.getElementById('graph-scope');
+      const scope = sel ? sel.value : '__topology__';
+      const url = scope === '__topology__' ? '/api/v1/graph/topology' : '/api/v1/prs/' + encodeURIComponent(scope) + '/graph';
+      const res = await fetch(url);
+      if (!res.ok) return;
+      CURRENT_GRAPH = await res.json();
+      document.getElementById('graph-title').textContent = CURRENT_GRAPH.title || 'Dependency Graph';
+      document.getElementById('graph-sub').textContent =
+        (CURRENT_GRAPH.node_count || 0) + ' nodes · ' + (CURRENT_GRAPH.edge_count || 0) + ' edges · ' +
+        (CURRENT_GRAPH.breaking_edges || 0) + ' breaking conflict edge(s)';
+      document.getElementById('graph-mermaid-pre').textContent = CURRENT_GRAPH.mermaid || '';
+      renderSvgGraph(CURRENT_GRAPH);
+    }}
+
+    function zoomGraph(factor) {{
+      GRAPH_ZOOM = Math.max(0.55, Math.min(2.2, GRAPH_ZOOM * factor));
+      if (CURRENT_GRAPH) renderSvgGraph(CURRENT_GRAPH);
+    }}
+
+    function resetGraphZoom() {{
+      GRAPH_ZOOM = 1.0;
+      if (CURRENT_GRAPH) renderSvgGraph(CURRENT_GRAPH);
+    }}
+
+    function copyGraphMermaid() {{
+      const txt = (CURRENT_GRAPH && CURRENT_GRAPH.mermaid) || '';
+      if (navigator.clipboard && txt) navigator.clipboard.writeText(txt);
+    }}
+
+    function renderSvgGraph(g) {{
+      const svg = document.getElementById('dep-graph-svg');
+      if (!svg) return;
+      const nodes = g.nodes || [];
+      const edges = g.edges || [];
+      if (!nodes.length) {{
+        svg.innerHTML = '<text x="40" y="60" fill="#64748b" font-size="14">No dependency nodes available yet.</text>';
+        return;
+      }}
+      // Assign left-to-right column layers by semantic node kind
+      const colOf = (k) => ({{ base_image: 0, cve: 1, package: 1, transitive: 2, service: 2, crown_jewel: 2, file: 3, conflict: 3 }}[k] ?? 2);
+      const buckets = {{ 0: [], 1: [], 2: [], 3: [] }};
+      nodes.forEach((n) => buckets[colOf(n.kind)].push(n));
+      const pos = {{}};
+      const colX = [110, 340, 600, 845];
+      let maxH = 470;
+      Object.keys(buckets).forEach((c) => {{
+        const list = buckets[c];
+        const gap = Math.max(66, Math.min(92, 420 / Math.max(list.length, 1)));
+        const startY = 48;
+        list.forEach((n, idx) => {{
+          const y = startY + idx * gap;
+          pos[n.id] = {{ x: colX[Number(c)], y }};
+          if (y + 70 > maxH) maxH = y + 70;
+        }});
+      }});
+      const w = Math.round(1040 * GRAPH_ZOOM);
+      const h = Math.round(maxH * GRAPH_ZOOM);
+      svg.setAttribute('width', String(w));
+      svg.setAttribute('height', String(h));
+      svg.setAttribute('viewBox', '0 0 1040 ' + maxH);
+
+      const styleFor = (n) => {{
+        if (n.kind === 'crown_jewel') return {{ fill: '#fef3c7', stroke: '#d97706', text: '#78350f' }};
+        if (n.kind === 'conflict' || n.risk === 'critical') return {{ fill: '#fee2e2', stroke: '#dc2626', text: '#7f1d1d' }};
+        if (n.kind === 'file') return {{ fill: '#e0e7ff', stroke: '#4f46e5', text: '#1e1b4b' }};
+        if (n.kind === 'base_image' || n.kind === 'service') return {{ fill: '#dbeafe', stroke: '#2563eb', text: '#1e3a8a' }};
+        return {{ fill: '#dcfce7', stroke: '#16a34a', text: '#14532d' }};
+      }};
+
+      let html = `<defs>
+        <marker id="arr-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+        <marker id="arr-brk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+      </defs>`;
+
+      edges.forEach((e) => {{
+        const a = pos[e.source];
+        const b = pos[e.target];
+        if (!a || !b) return;
+        const x1 = a.x + 88;
+        const y1 = a.y;
+        const x2 = b.x - 88;
+        const y2 = b.y;
+        const mx = (x1 + x2) / 2;
+        const color = e.breaking ? '#dc2626' : '#94a3b8';
+        const dash = e.breaking ? 'stroke-dasharray="6 4"' : '';
+        const marker = e.breaking ? 'url(#arr-brk)' : 'url(#arr-ok)';
+        html += `<path d="M ${{x1}} ${{y1}} C ${{mx}} ${{y1}}, ${{mx}} ${{y2}}, ${{x2}} ${{y2}}" fill="none" stroke="${{color}}" stroke-width="${{e.breaking ? 2.2 : 1.5}}" ${{dash}} marker-end="${{marker}}" />`;
+        if (e.label) {{
+          html += `<text x="${{mx}}" y="${{(y1 + y2) / 2 - 5}}" text-anchor="middle" font-size="9.5" font-weight="600" fill="${{e.breaking ? '#b91c1c' : '#64748b'}}">${{escHtml(e.label)}}</text>`;
+        }}
+      }});
+
+      nodes.forEach((n, idx) => {{
+        const p = pos[n.id];
+        if (!p) return;
+        const st = styleFor(n);
+        const lbl = n.label.length > 25 ? n.label.slice(0, 24) + '…' : n.label;
+        html += `<g style="cursor:pointer;" onclick="inspectGraphNode(${{idx}})">
+          <rect x="${{p.x - 88}}" y="${{p.y - 22}}" width="176" height="44" rx="9" fill="${{st.fill}}" stroke="${{st.stroke}}" stroke-width="${{n.kind === 'crown_jewel' ? 2.4 : 1.6}}" />
+          <text x="${{p.x}}" y="${{p.y - 3}}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${{st.text}}">${{escHtml(lbl)}}</text>
+          <text x="${{p.x}}" y="${{p.y + 12}}" text-anchor="middle" font-size="8.8" fill="#475569">${{escHtml(n.kind.toUpperCase() + ' · ' + n.risk.toUpperCase())}}</text>
+        </g>`;
+      }});
+      svg.innerHTML = html;
+    }}
+
+    function inspectGraphNode(idx) {{
+      if (!CURRENT_GRAPH) return;
+      const n = (CURRENT_GRAPH.nodes || [])[idx];
+      if (!n) return;
+      const relEdges = (CURRENT_GRAPH.edges || []).filter((e) => e.source === n.id || e.target === n.id);
+      document.getElementById('graph-node-detail').innerHTML = `
+        <div style="padding:0.75rem;border:1px solid var(--border);border-radius:8px;background:#f8fafc;">
+          <div style="font-weight:700;color:var(--ink);margin-bottom:4px;">${{escHtml(n.label)}}</div>
+          <div style="margin-bottom:6px;"><span class="tag muted">${{escHtml(n.kind.toUpperCase())}}</span> <span class="tag risk-${{escHtml(n.risk)}}">${{escHtml(n.risk.toUpperCase())}}</span></div>
+          <div style="font-size:0.76rem;color:var(--muted);margin-bottom:6px;">Connected edges: <strong>${{relEdges.length}}</strong></div>
+          ${{relEdges.map((e) => `<div style="font-size:0.74rem;padding:2px 0;color:${{e.breaking ? '#b91c1c' : '#334155'}};">${{e.source === n.id ? '&rarr; ' + escHtml(e.target) : '&larr; ' + escHtml(e.source)}} (<em>${{escHtml(e.label || e.relation)}}</em>)</div>`).join('')}}
+        </div>
+      `;
     }}
 
     function showPRsFiltered(domain, risk) {{
@@ -1149,9 +1678,17 @@ def render_dashboard_html(
       parent.appendChild(box);
     }}
 
+    let CURRENT_DRAWER_FIX_ID = '';
+    function openDrawerPRGraph() {{
+      if (!CURRENT_DRAWER_FIX_ID) return;
+      closeImpact();
+      openPRGraph(CURRENT_DRAWER_FIX_ID);
+    }}
+
     function openImpact(idx) {{
       const pr = PRS[idx];
       if (!pr) return;
+      CURRENT_DRAWER_FIX_ID = pr.fix_unit_id || '';
       const imp = pr.impact || {{}};
       const risk = String(pr.risk_level || imp.risk_level || 'low').toLowerCase();
 

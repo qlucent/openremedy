@@ -11,6 +11,9 @@
 | `openremedy serve --host 0.0.0.0 --port 8080 [--db openremedy.db]` | Launch Enterprise Control Plane UI (`/ui`), REST API (`/docs`), webhooks, and Prometheus `/metrics` |
 | `openremedy worker --db openremedy.db [--once]` | Run background remediation worker claiming queued jobs |
 | `openremedy campaign {create\|list\|status\|advance\|pause\|resume\|abort}` | Orchestrate fleet-scale canary waves, circuit breakers, and org CVE burn-down |
+| `openremedy crown-jewel {add\|list\|import}` | Tag business-critical Crown Jewel assets (`tier_0`..`tier_3`) with attributes, owners & mandatory Auto-Draft guardrails |
+| `openremedy zero-day --query <CVE-or-pkg> [--campaign-out ...]` | Zero-Day War Room: pinpoint exposed Crown Jewels & emit an emergency Canary Fleet Campaign YAML |
+| `openremedy executive-brief [--out brief.md] [--html-out brief.html]` | Export a 1-page CISO/CTO Executive Security & Remediation Brief (Markdown & printable HTML-to-PDF) |
 | `openremedy waiver {create\|list\|revoke}` | Manage auditable, time-bound vulnerability waivers |
 | `openremedy sla-report --db openremedy.db [--markdown-out ...] [--fail-on-breach]` | Audit SLA compliance, overdue deadlines, and expiring waivers |
 | `openremedy root-cause --repo . --trivy ... [--upstream-map ...]` | Detect shared base images, Terraform modules, and parent POMs to prevent duplicate PRs |

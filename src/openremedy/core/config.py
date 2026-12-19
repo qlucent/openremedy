@@ -120,6 +120,7 @@ class OpenRemedyConfig(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     sla: SlaPolicy = Field(default_factory=SlaPolicy)
     waivers_file: str | None = None
+    crown_jewels_file: str | None = None
     rollup_low_risk: bool = False
     rollup_max_packages: int = 15
     dedup_root_cause: bool = False
