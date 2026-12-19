@@ -13,21 +13,29 @@ Set `OPENREMEDY_DATABASE_URL=postgresql://...` for multi-replica PostgreSQL depl
 
 ---
 
-## Executive Summary & Remediation Posture (`/ui`)
+## C-Level Exec View (`/ui` — Default Landing View)
 
-![OpenRemedy Control Plane Dashboard](screenshots/control-plane-dashboard.png)
+Track Crown Jewel posture, CTO engineering velocity (`MTTVP` vs. `MTTM`), PR review bottlenecks, waiver debt, and Toxic Combinations—with 1-click Board Brief exports:
 
-## CISO / CTO Command Center & Zero-Day War Room (`/ui` → CISO / CTO Command)
+![OpenRemedy C-Level Exec View](screenshots/ciso-command-center.png)
 
-Track Crown Jewel posture, Toxic Combinations, Zero-Day instant blast queries with 1-click Canary Campaign launch, CTO engineering velocity (`MTTVP` vs. `MTTM`), and 1-click Board Brief exports:
+## Dedicated War Room (`/ui` → War Room)
 
-![OpenRemedy CISO and CTO Command Center](screenshots/ciso-command-center.png)
+Search any CVE, package, app, API, cloud rule, or zero-day across your fleet with 1-click Quick Queries and Canary Fleet Campaign launch:
 
-## Interactive Dependency & Blast-Radius Graph (`/ui` → Dependency Graph)
+![OpenRemedy War Room](screenshots/war-room.png)
 
-Trace breaking peer conflicts, affected files, and Crown Jewel blast radius across your fleet using the air-gapped SVG Graph Explorer (with copyable Mermaid diagrams):
+## Isometric Dependency & Blast-Radius Graph (`/ui` → Dependency Graph)
 
-![OpenRemedy Interactive Dependency Graph](screenshots/dependency-graph.png)
+Factory-style 3D isometric flow with Light Isometric & Dark Factory themes, progressive Fleet Flow collapse/expand, Focused Draft PR 4-stage flow, live syntax-highlighted **Draft PR Diff**, **Impact & Co-Fixes**, and copyable **Mermaid Evidence**:
+
+![OpenRemedy Isometric Dependency Graph](screenshots/dependency-graph.png)
+
+## Zero-Code Enterprise Connectors (`/ui` → Connectors)
+
+Configure, test, and manage commercial scanners (Wiz, Qualys, Tenable, Traceable, Akamai), SCM (GitHub/GitLab), SIEM/Data Lake sinks (Splunk HEC, Datadog, Elastic), ITSM/ChatOps (ServiceNow, Jira, Teams, Slack, PagerDuty), and local LLMs directly from the UI:
+
+![OpenRemedy Enterprise Connectors](screenshots/connectors.png)
 
 ## Pre-PR Blast Radius & Proposed Patch Diff Drawer
 
@@ -75,5 +83,7 @@ openremedy remediate --repo . --reports-dir ./openremedy-reports \
 | `GET /api/v1/executive/summary` · `GET /api/v1/executive/brief` | Public | CISO/CTO Command Center KPIs & Board Brief (`html` / `markdown`) |
 | `GET /api/v1/executive/zero-day?q=...` · `POST /api/v1/executive/zero-day/launch-campaign` | Operator (POST) | Zero-Day Crown Jewel blast query & 1-click Canary Campaign launch |
 | `GET /api/v1/graph/topology` · `GET /api/v1/prs/{fix_unit_id}/graph` | Public | Fleet topology & per-PR blast-radius dependency graph JSON + Mermaid |
+| `GET /api/v1/connectors` · `POST /api/v1/connectors` · `POST /api/v1/connectors/{id}/test` · `DELETE /api/v1/connectors/{id}` | Operator/Admin | No-code UI configuration & live validation for scanners, SCM, SIEM sinks, ITSM & LLMs |
+| `GET /api/v1/metrics` · `GET /metrics` | Public | JSON & Prometheus telemetry endpoints |
 | `GET /api/v1/audit` | Viewer+ | Query immutable enterprise audit trail |
 | `POST /webhooks/github` · `POST /webhooks/gitlab` | HMAC / Token | Auto-sync PR merges/rejections & enqueue alert jobs |

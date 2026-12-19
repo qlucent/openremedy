@@ -83,6 +83,17 @@ class ZeroDayCampaignRequest(BaseModel):
     wave_size: int = 5
 
 
+class UpsertConnectorRequest(BaseModel):
+    id: str | None = None
+    name: str
+    category: str = "scanner"  # scanner | scm | siem_sink | itsm_chatops | llm | registry
+    provider: str = "custom"   # wiz | qualys | tenable | traceable | akamai | trivy | github | gitlab | splunk_hec | datadog | elastic | servicenow | jira | teams | slack | pagerduty | ollama
+    endpoint_url: str = ""
+    auth_env_var: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
 def create_app(
     db_path: Path | None = None,
     database_url: str | None = None,
@@ -357,6 +368,10 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
+    @app.get("/api/v1/metrics")
+    def metrics_json() -> dict[str, Any]:
+        return store.compute_metrics()
+
     @app.post("/api/v1/jobs", status_code=202)
     def enqueue_job(
         req: EnqueueJobRequest,
@@ -497,6 +512,74 @@ def create_app(
         if matched is None:
             raise HTTPException(status_code=404, detail=f"PR for FixUnit '{fix_unit_id}' not found")
         return build_pr_blast_graph(matched, jewels).to_dict()
+
+    # --- UI-Configured Enterprise Connectors (Scanners, SCM, SIEM/Lake Sinks, ITSM/ChatOps, LLM) ---
+    @app.get("/api/v1/connectors")
+    def list_connectors(category: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        return store.list_connectors(category=category, limit=limit)
+
+    @app.post("/api/v1/connectors", status_code=201)
+    def upsert_connector(req: UpsertConnectorRequest, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        saved = store.upsert_connector(req.model_dump())
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="connector.upserted",
+            resource_type="connector",
+            resource_id=saved["id"],
+            details={"name": saved["name"], "category": saved["category"], "provider": saved["provider"]},
+        )
+        return saved
+
+    @app.post("/api/v1/connectors/{connector_id}/test")
+    def test_connector(connector_id: str, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.OPERATOR)
+        conn_obj = store.get_connector(connector_id)
+        if conn_obj is None:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        url = str(conn_obj.get("endpoint_url") or "").strip()
+        env_var = str(conn_obj.get("auth_env_var") or "").strip()
+        issues: list[str] = []
+        if url and not url.startswith(("http://", "https://", "s3://", "gs://", "/")):
+            issues.append("Endpoint URL must start with https://, http://, s3://, gs://, or /")
+        if env_var and not os.getenv(env_var):
+            issues.append(f"Environment secret '{env_var}' is not exported on this control-plane host")
+        if not issues:
+            status = "connected"
+            msg = (
+                f"Configuration valid for {conn_obj['provider']}"
+                + (f" ({url})" if url else "")
+                + (f"; secret '{env_var}' detected" if env_var else "; no secret required")
+            )
+        else:
+            status = "needs_attention"
+            msg = "; ".join(issues)
+        updated = store.update_connector_test(connector_id, status=status, message=msg)
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="connector.tested",
+            resource_type="connector",
+            resource_id=connector_id,
+            details={"status": status},
+        )
+        return updated or conn_obj
+
+    @app.delete("/api/v1/connectors/{connector_id}")
+    def delete_connector(connector_id: str, request: Request) -> dict[str, Any]:
+        actor = auth_guard.authenticate(request, Role.ADMIN)
+        deleted = store.delete_connector(connector_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        store.record_audit_event(
+            actor=actor.subject,
+            role=actor.role.value,
+            action="connector.deleted",
+            resource_type="connector",
+            resource_id=connector_id,
+        )
+        return {"deleted": True, "id": connector_id}
 
     @app.post("/webhooks/github")
     async def github_webhook(

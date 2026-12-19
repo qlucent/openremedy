@@ -1,4 +1,4 @@
-"""Self-contained, XSS-safe, enterprise-grade Control Plane UI for OpenRemedy."""
+"""Self-contained, XSS-safe, enterprise-grade Control Plane UI for OpenRemedy (v2.3)."""
 
 from __future__ import annotations
 
@@ -40,9 +40,7 @@ def render_dashboard_html(
     campaign_list = campaigns or []
     waiver_list = waivers or []
     sla_data = sla_summary or {}
-    campaign_cards_html = _render_campaign_cards(campaign_list, esc)
-    sla_waivers_html = _render_sla_waivers_view(sla_data, waiver_list, esc)
-    active_campaigns_count = sum(1 for c in campaign_list if str(c.get("status", "")).lower() == "active")
+
     sla_breached_count = int(sla_data.get("breached") or metrics.get("sla_breached") or 0)
 
     risk_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -56,1860 +54,1757 @@ def render_dashboard_html(
         "cicd": 0,
         "secrets": 0,
     }
-    dom_high_risk = {k: 0 for k in dom_counts}
-    total_conflicts = 0
-    total_warnings = 0
+    dom_high_crit = {k: 0 for k in dom_counts}
+    peer_conflicts_total = 0
+    runtime_warnings_total = 0
+    inspected_prs = 0
 
     for p in prs:
-        rk = str(p.get("risk_level") or "low").lower()
-        dm = str(p.get("domain") or "unknown").lower()
+        risk = str(p.get("risk_level") or "low").lower()
+        dom = str(p.get("domain") or "unknown").lower()
+        if risk in risk_counts:
+            risk_counts[risk] += 1
+        if dom in dom_counts:
+            dom_counts[dom] += 1
+            if risk in {"critical", "high"}:
+                dom_high_crit[dom] += 1
         imp = p.get("impact") if isinstance(p.get("impact"), dict) else {}
-        if rk in risk_counts:
-            risk_counts[rk] += 1
-        if dm in dom_counts:
-            dom_counts[dm] += 1
-            if rk in {"critical", "high"}:
-                dom_high_risk[dm] += 1
-        total_conflicts += len(imp.get("peer_conflicts") or [])
-        total_warnings += len(imp.get("runtime_warnings") or [])
+        if imp:
+            inspected_prs += 1
+            peer_conflicts_total += len(imp.get("peer_conflicts") or [])
+            runtime_warnings_total += len(imp.get("runtime_warnings") or [])
 
     total_prs = len(prs)
-    inspected_prs = sum(1 for p in prs if isinstance(p.get("impact"), dict) and p["impact"])
-    protected_prs = sum(
-        1
-        for p in prs
-        if str(p.get("risk_level") or "low").lower() in {"medium", "high", "critical"}
-        and bool(p.get("draft", False))
-    )
-    risky_total = risk_counts["critical"] + risk_counts["high"] + risk_counts["medium"]
-    guard_pct = round((protected_prs / risky_total) * 100) if risky_total > 0 else 100
-    inspected_pct = round((inspected_prs / total_prs) * 100) if total_prs > 0 else 100
+    inspected_pct = round((inspected_prs / total_prs) * 100) if total_prs else 100
     merge_pct = round(float(metrics.get("pr_merge_rate", 0.0)) * 100.0, 1)
+    sla_comp_pct = float(sla_data.get("sla_compliance_pct", metrics.get("sla_compliance_pct", 100.0)))
+    mttr_sec = float(metrics.get("mttr_seconds_avg", 0.0))
+    mttr_lbl = f"{round(mttr_sec / 3600.0, 1)}h" if mttr_sec >= 3600 else (f"{round(mttr_sec / 60.0, 1)}m" if mttr_sec >= 60 else f"{mttr_sec:.1f}s")
 
-    # Overall remediation safety posture score (weighted across verification, impact coverage, and draft gating)
-    posture_score = (
-        max(60, min(99, round(0.45 * inspected_pct + 0.40 * guard_pct + 0.15 * max(merge_pct, 70))))
-        if total_prs > 0
-        else 100
+    pr_rows_html = "\n".join(_render_full_pr_row(idx, p, esc) for idx, p in enumerate(prs)) or (
+        "<tr><td colspan='7' class='empty-row'>No remediation PRs tracked yet. Run <code>openremedy remediate --control-plane-url ...</code> to stream live PRs.</td></tr>"
     )
-    ring_circumference = 2 * 3.14159 * 44
-    ring_offset = round(ring_circumference * (1 - posture_score / 100.0), 2)
-
-    # Domain health helper
-    def _dom_score(dom: str) -> tuple[str, str, str]:
-        cnt = dom_counts[dom]
-        hi = dom_high_risk[dom]
-        if cnt == 0:
-            return "100%", "good", "0 open items · Clean"
-        safe_pct = max(55, round(((cnt - hi * 0.25) / max(cnt, 1)) * 100))
-        tone = "good" if hi == 0 else ("warn" if safe_pct >= 80 else "crit")
-        return f"{safe_pct}%", tone, f"{cnt} PR(s) tracked · {hi} high/crit blast risk"
-
-    pkg_score, pkg_tone, pkg_sub = _dom_score("package")
-    cnt_score, cnt_tone, cnt_sub = _dom_score("container")
-    cod_score, cod_tone, cod_sub = _dom_score("code")
-    iac_score, iac_tone, iac_sub = _dom_score("iac")
-    cld_score, cld_tone, cld_sub = _dom_score("cloud")
-    api_score, api_tone, api_sub = _dom_score("api")
-    cicd_score, cicd_tone, cicd_sub = _dom_score("cicd")
-    sec_score, sec_tone, sec_sub = _dom_score("secrets")
-
-    # Attention rows (sorted by blast risk severity: critical -> high -> medium -> low)
-    risk_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    indexed_prs = list(enumerate(prs))
-    attention_prs = sorted(
-        indexed_prs,
-        key=lambda pair: (
-            0 if str(pair[1].get("outcome") or "open").lower() == "open" else 1,
-            risk_order.get(str(pair[1].get("risk_level") or "low").lower(), 4),
-        ),
+    job_rows_html = "\n".join(_render_job_row(j, esc) for j in jobs) or (
+        "<tr><td colspan='7' class='empty-row'>No remediation jobs queued yet. Use <strong>+ Trigger Job</strong> or configure GitHub/GitLab webhooks.</td></tr>"
     )
-
-    attention_rows = "\n".join(
-        _render_attention_row(idx, p, esc) for idx, p in attention_prs[:7]
-    ) or "<tr><td colspan='4' class='empty-row'>No pull requests requiring attention.</td></tr>"
-
-    # Activity feed items (built from real PRs & jobs)
-    feed_items = _render_activity_feed(prs, jobs, esc)
-
-    # Full PR table rows
-    pr_rows = "\n".join(
-        _render_full_pr_row(idx, p, esc) for idx, p in indexed_prs
-    ) or "<tr><td colspan='7' class='empty-row'>No tracked pull requests yet. Run <code>openremedy remediate</code> or click <strong>+ Trigger Job</strong>.</td></tr>"
-
-    # Full Job table rows
-    job_rows = "\n".join(
-        f"<tr>"
-        f"<td><code class='mono'>{esc(str(j['id']))}</code></td>"
-        f"<td class='repo-txt'>{esc(str(j['repo_url']))}</td>"
-        f"<td><span class='tag neutral'>{esc(str(j['source']))}</span></td>"
-        f"<td><span class='tag status-{esc(str(j['status']))}'>{esc(str(j['status']).upper())}</span></td>"
-        f"<td class='num'>{int(j['findings_count'])}</td>"
-        f"<td class='num'>{int(j['prs_opened'])}</td>"
-        f"<td class='muted-txt'>{esc(str(j['created_at'])[:19].replace('T', ' '))} UTC</td>"
-        f"</tr>"
-        for j in jobs
-    ) or "<tr><td colspan='7' class='empty-row'>No remediation jobs recorded yet.</td></tr>"
+    campaign_cards_html = _render_campaign_cards(campaign_list, esc)
+    sla_waivers_html = _render_sla_waivers_view(sla_data, waiver_list, esc)
+    domain_table_rows = _render_domain_overview_rows(dom_counts, dom_high_crit, esc)
+    docs_html = _render_operator_docs_html()
+    metrics_html = _render_metrics_view_html(metrics, sla_comp_pct, merge_pct, mttr_lbl, inspected_pct, peer_conflicts_total, runtime_warnings_total)
 
     prs_json = _safe_json_for_script(prs)
-    latest_ts = (
-        str(jobs[0]["created_at"])[:16].replace("T", " ") + " UTC"
-        if jobs and jobs[0].get("created_at")
-        else "Live"
-    )
-    high_crit_total = risk_counts["critical"] + risk_counts["high"]
+    latest_ts = str(prs[0].get("opened_at", ""))[:16].replace("T", " ") + " UTC" if prs else "Live"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenRemedy — Enterprise Remediation Control Plane v{esc(__version__)}</title>
-  <style>
-    :root {{
-      --sidebar-bg: #14171f;
-      --sidebar-hover: #1e2330;
-      --sidebar-active: #252c3d;
-      --sidebar-text: #9aa4b8;
-      --sidebar-bright: #f1f5f9;
-      --canvas: #f2f4f8;
-      --card: #ffffff;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --ink: #0f172a;
-      --ink-2: #334155;
-      --muted: #64748b;
-      --blue: #2563eb;
-      --blue-soft: #eff6ff;
-      --green: #15803d;
-      --green-bg: #dcfce7;
-      --amber: #b45309;
-      --amber-bg: #fef3c7;
-      --orange: #c2410c;
-      --orange-bg: #ffedd5;
-      --red: #b91c1c;
-      --red-bg: #fee2e2;
-      --purple: #6d28d9;
-      --purple-bg: #ede9fe;
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background: var(--canvas);
-      color: var(--ink);
-      display: flex;
-      min-height: 100vh;
-      font-size: 13.5px;
-      line-height: 1.45;
-    }}
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenRemedy — Enterprise Remediation Control Plane</title>
+<style>
+  :root {{
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-subtle: #fafbfc;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --ink: #111827;
+    --ink-2: #374151;
+    --muted: #6b7280;
+    --subtle: #9ca3af;
 
-    /* Left Enterprise Sidebar */
-    aside.sidebar {{
-      width: 232px;
-      flex-shrink: 0;
-      background: var(--sidebar-bg);
-      color: var(--sidebar-text);
-      display: flex;
-      flex-direction: column;
-      border-right: 1px solid #202636;
-      position: sticky;
-      top: 0;
-      height: 100vh;
-      overflow-y: auto;
-    }}
-    .sb-brand {{
-      padding: 1.15rem 1.15rem 1rem;
-      border-bottom: 1px solid #222838;
-      display: flex;
-      align-items: center;
-      gap: 0.65rem;
-    }}
-    .sb-logo {{
-      width: 30px; height: 30px; border-radius: 7px;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      display: grid; place-items: center; flex-shrink: 0;
-    }}
-    .sb-name {{ color: #ffffff; font-weight: 800; font-size: 0.96rem; letter-spacing: 0.03em; }}
-    .sb-sub {{ color: #64748b; font-size: 0.66rem; letter-spacing: 0.07em; text-transform: uppercase; margin-top: 1px; }}
-    .sb-group {{ padding: 0.9rem 0.65rem 0.25rem; }}
-    .sb-label {{
-      font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em;
-      text-transform: uppercase; color: #5b667c; padding: 0 0.55rem 0.4rem;
-    }}
-    .nav-item {{
-      width: 100%; border: none; background: transparent; color: var(--sidebar-text);
-      display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-      padding: 0.48rem 0.65rem; border-radius: 7px; cursor: pointer;
-      font-size: 0.82rem; font-weight: 500; text-align: left; text-decoration: none;
-      margin-bottom: 2px; transition: background 0.12s, color 0.12s;
-    }}
-    .nav-item:hover {{ background: var(--sidebar-hover); color: var(--sidebar-bright); }}
-    .nav-item.active {{ background: var(--sidebar-active); color: #ffffff; font-weight: 600; }}
-    .nav-left {{ display: flex; align-items: center; gap: 0.5rem; min-width: 0; }}
-    .nav-dot {{ width: 6px; height: 6px; border-radius: 50%; background: #475569; flex-shrink: 0; }}
-    .nav-item.active .nav-dot {{ background: #38bdf8; box-shadow: 0 0 6px #38bdf8; }}
-    .nav-badge {{
-      font-size: 0.68rem; font-weight: 700; padding: 0.08rem 0.42rem;
-      border-radius: 5px; background: #1f2737; color: #cbd5e1;
-      font-variant-numeric: tabular-nums;
-    }}
-    .nav-badge.good {{ background: rgba(21,128,61,0.28); color: #86efac; }}
-    .nav-badge.warn {{ background: rgba(194,65,12,0.32); color: #fdba74; }}
-    .nav-badge.crit {{ background: rgba(185,28,28,0.35); color: #fca5a5; }}
-    .sb-footer {{
-      margin-top: auto; padding: 0.85rem 1rem; border-top: 1px solid #222838;
-      font-size: 0.72rem; color: #64748b; display: flex; justify-content: space-between;
-    }}
-    .camp-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      margin-bottom: 1.1rem; overflow: hidden;
-    }}
-    .camp-head {{
-      padding: 1rem 1.2rem; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap;
-    }}
-    .camp-title {{ font-size: 1rem; font-weight: 700; color: var(--ink); }}
-    .camp-meta {{ font-size: 0.78rem; color: var(--muted); margin-top: 3px; }}
-    .camp-actions {{ display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }}
-    .camp-body {{ padding: 0.95rem 1.2rem; border-bottom: 1px solid var(--border); background: #fafbfd; }}
-    .camp-bar {{ height: 9px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin: 0.45rem 0 0.75rem; }}
-    .camp-fill {{ height: 100%; background: linear-gradient(90deg, #2563eb, #16a34a); border-radius: 99px; }}
-    .wave-strip {{ display: flex; gap: 0.5rem; flex-wrap: wrap; }}
-    .wave-pill {{
-      font-size: 0.74rem; padding: 0.28rem 0.65rem; border-radius: 7px;
-      border: 1px solid var(--border-strong); background: #fff; color: var(--ink-2);
-    }}
-    .camp-pause-banner {{
-      margin-top: 0.55rem; padding: 0.5rem 0.75rem; border-radius: 7px;
-      background: var(--amber-bg); color: var(--amber); font-size: 0.78rem; font-weight: 600;
-    }}
-    .sb-footer a {{ color: #94a3b8; text-decoration: none; }}
-    .sb-footer a:hover {{ color: #fff; }}
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
 
-    /* Right Workspace */
-    .workspace {{ flex: 1; min-width: 0; display: flex; flex-direction: column; }}
-    .topbar {{
-      background: var(--card); border-bottom: 1px solid var(--border);
-      padding: 0.85rem 1.75rem;
-      display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
-    }}
-    .top-title {{ font-size: 1.25rem; font-weight: 700; color: var(--ink); margin: 0; letter-spacing: -0.01em; }}
-    .top-sub {{ font-size: 0.76rem; color: var(--muted); margin-top: 2px; }}
-    .top-controls {{ display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }}
-    .env-pill {{
-      font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em;
-      padding: 0.28rem 0.6rem; border-radius: 6px;
-      background: var(--green-bg); color: var(--green); border: 1px solid #bbf7d0;
-    }}
-    .top-search {{
-      background: #f8fafc; border: 1px solid var(--border-strong); border-radius: 7px;
-      padding: 0.42rem 0.75rem; font-size: 0.8rem; width: 210px; color: var(--ink);
-    }}
-    .top-search:focus {{ outline: none; border-color: var(--blue); background: #fff; }}
-    .btn {{
-      border-radius: 7px; padding: 0.44rem 0.85rem; font-size: 0.8rem; font-weight: 600;
-      cursor: pointer; border: 1px solid var(--border-strong); background: #fff; color: var(--ink-2);
-      text-decoration: none; display: inline-flex; align-items: center; gap: 0.35rem;
-    }}
-    .btn:hover {{ border-color: #94a3b8; background: #f8fafc; }}
-    .btn-primary {{
-      background: var(--blue); border-color: var(--blue); color: #ffffff;
-    }}
-    .btn-primary:hover {{ background: #1d4ed8; border-color: #1d4ed8; }}
+    --emerald: #047857;
+    --emerald-soft: #ecfdf5;
+    --emerald-border: #a7f3d0;
 
-    .content {{ padding: 1.25rem 1.75rem 2.5rem; max-width: 1440px; width: 100%; }}
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --amber-border: #fde68a;
 
-    /* Slim Dark Status Ribbon */
-    .posture-bar {{
-      background: #181c26; color: #e2e8f0; border-radius: 9px;
-      padding: 0.62rem 1.05rem; margin-bottom: 1.15rem;
-      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;
-      font-size: 0.78rem;
-    }}
-    .posture-left {{ display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }}
-    .status-ok {{ color: #4ade80; font-weight: 700; display: inline-flex; align-items: center; gap: 0.4rem; }}
-    .status-ok::before {{ content: ""; width: 7px; height: 7px; border-radius: 50%; background: #4ade80; }}
-    .posture-meta {{ color: #94a3b8; }}
-    .posture-meta strong {{ color: #f8fafc; font-weight: 600; }}
+    --rose: #be123c;
+    --rose-soft: #fff1f2;
+    --rose-border: #fecdd3;
 
-    /* View Panels */
-    .view-section {{ display: none; }}
-    .view-section.active {{ display: block; }}
+    --indigo: #4338ca;
+    --indigo-soft: #eef2ff;
+    --indigo-border: #c7d2fe;
 
-    /* Hero Executive Posture Grid */
-    .exec-hero {{
-      display: grid; grid-template-columns: 230px 1fr; gap: 1rem; margin-bottom: 1.25rem;
-    }}
-    @media (max-width: 960px) {{ .exec-hero {{ grid-template-columns: 1fr; }} }}
-    .gauge-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      padding: 1.15rem; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      text-align: center;
-    }}
-    .gauge-wrap {{ position: relative; width: 112px; height: 112px; margin-bottom: 0.55rem; }}
-    .gauge-center {{
-      position: absolute; inset: 0; display: flex; flex-direction: column;
-      align-items: center; justify-content: center;
-    }}
-    .gauge-num {{ font-size: 1.85rem; font-weight: 800; color: var(--ink); line-height: 1; }}
-    .gauge-lbl {{ font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; color: var(--muted); margin-top: 2px; }}
-    .gauge-title {{ font-weight: 700; font-size: 0.88rem; color: var(--ink); }}
-    .gauge-sub {{ font-size: 0.73rem; color: var(--muted); margin-top: 2px; }}
+    --sb-bg: #0f141e;
+    --sb-border: #1e2636;
+    --sb-text: #94a3b8;
+    --sb-hover: #171e2d;
+    --sb-active: #1e293b;
+  }}
 
-    .metric-grid {{
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.85rem;
-    }}
-    @media (max-width: 1100px) {{ .metric-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
-    .m-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      padding: 0.9rem 1.05rem; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s;
-    }}
-    .m-card:hover {{ border-color: var(--blue); box-shadow: 0 3px 12px rgba(37,99,235,0.08); }}
-    .m-label {{ font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }}
-    .m-val {{ font-size: 1.55rem; font-weight: 800; margin: 0.25rem 0 0.2rem; color: var(--ink); font-variant-numeric: tabular-nums; }}
-    .m-val.good {{ color: var(--green); }}
-    .m-val.warn {{ color: var(--amber); }}
-    .m-val.crit {{ color: var(--red); }}
-    .m-val.blue {{ color: var(--blue); }}
-    .m-sub {{ font-size: 0.74rem; color: var(--muted); }}
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0; padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    font-size: 14px; line-height: 1.45;
+  }}
 
-    /* Section Headings */
-    .sec-title {{
-      font-size: 0.82rem; font-weight: 700; color: var(--ink-2);
-      margin: 0 0 0.65rem; display: flex; justify-content: space-between; align-items: center;
-    }}
-    .sec-sub {{ font-size: 0.75rem; font-weight: 400; color: var(--muted); }}
+  .app-shell {{ display: flex; min-height: 100vh; }}
 
-    /* Tool Coverage 3x2 Grid */
-    .cov-grid {{
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.85rem; margin-bottom: 1.25rem;
-    }}
-    @media (max-width: 1050px) {{ .cov-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
-    .cov-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      padding: 0.95rem 1.05rem 0.85rem; display: flex; flex-direction: column; justify-content: space-between;
-    }}
-    .cov-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }}
-    .cov-name {{ font-weight: 700; font-size: 0.88rem; color: var(--ink); }}
-    .cov-tool {{ font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin-top: 2px; }}
-    .cov-stat {{ font-size: 1.35rem; font-weight: 800; margin: 0.55rem 0 0.15rem; font-variant-numeric: tabular-nums; }}
-    .cov-stat.blue {{ color: var(--blue); }}
-    .cov-stat.green {{ color: var(--green); }}
-    .cov-stat.amber {{ color: var(--amber); }}
-    .cov-desc {{ font-size: 0.74rem; color: var(--muted); margin-bottom: 0.65rem; }}
-    .cov-bar {{ height: 4px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }}
-    .cov-fill {{ height: 100%; border-radius: 999px; }}
-    .cov-fill.blue {{ background: var(--blue); }}
-    .cov-fill.green {{ background: #16a34a; }}
-    .cov-fill.amber {{ background: #d97706; }}
+  /* Sidebar */
+  .sidebar {{
+    width: 248px; flex-shrink: 0;
+    background: var(--sb-bg); color: var(--sb-text);
+    border-right: 1px solid var(--sb-border);
+    position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column; overflow-y: auto;
+  }}
+  .sb-brand {{
+    padding: 18px 16px 14px; border-bottom: 1px solid var(--sb-border);
+    display: flex; align-items: center; gap: 10px;
+  }}
+  .sb-logo {{
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #2563eb, #0284c7);
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; flex-shrink: 0;
+  }}
+  .sb-name {{ color: #f8fafc; font-weight: 600; font-size: 14px; letter-spacing: 0.01em; }}
+  .sb-sub {{ color: #64748b; font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; }}
+  .sb-group {{ padding: 13px 10px 4px; }}
+  .sb-label {{
+    font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #475569; padding: 0 8px 6px;
+  }}
+  .nav-item {{
+    width: 100%; border: none; background: transparent; color: var(--sb-text);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7.5px 10px; border-radius: 7px; cursor: pointer;
+    font-size: 13px; font-weight: 500; text-align: left; text-decoration: none;
+    margin-bottom: 2px; transition: all 0.14s ease;
+  }}
+  .nav-item:hover {{ background: var(--sb-hover); color: #e2e8f0; }}
+  .nav-item.active {{ background: var(--sb-active); color: #ffffff; font-weight: 600; }}
+  .nav-left {{ display: flex; align-items: center; gap: 9px; min-width: 0; }}
+  .nav-dot {{ width: 6px; height: 6px; border-radius: 50%; background: #334155; flex-shrink: 0; }}
+  .nav-item.active .nav-dot {{ background: #38bdf8; box-shadow: 0 0 6px rgba(56,189,248,0.65); }}
+  .nav-count {{
+    font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+    background: rgba(148,163,184,0.12); color: #cbd5e1; font-variant-numeric: tabular-nums;
+  }}
+  .nav-count.alert {{ background: rgba(244,63,94,0.18); color: #fda4af; }}
+  .sb-footer {{
+    margin-top: auto; padding: 12px 16px; border-top: 1px solid var(--sb-border);
+    font-size: 11px; color: #64748b; display: flex; justify-content: space-between;
+  }}
+  .sb-footer a {{ color: #94a3b8; text-decoration: none; }}
+  .sb-footer a:hover {{ color: #fff; }}
 
-    /* Bottom Split: Attention Table + Activity Feed */
-    .split-grid {{ display: grid; grid-template-columns: 1.35fr 1fr; gap: 1rem; }}
-    @media (max-width: 1050px) {{ .split-grid {{ grid-template-columns: 1fr; }} }}
-    .panel-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
-    }}
-    .panel-header {{
-      padding: 0.85rem 1.05rem; border-bottom: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: center;
-    }}
-    .panel-header h2 {{ margin: 0; font-size: 0.9rem; font-weight: 700; color: var(--ink); }}
-    .panel-count {{ font-size: 0.72rem; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }}
+  /* Workspace */
+  .workspace {{ flex: 1; min-width: 0; display: flex; flex-direction: column; }}
+  .topbar {{
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    padding: 15px 28px; display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+  }}
+  .top-title {{ font-size: 19px; font-weight: 600; color: var(--ink); margin: 0; letter-spacing: -0.015em; }}
+  .top-sub {{ font-size: 12.5px; color: var(--muted); margin-top: 2px; }}
+  .top-actions {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
 
-    /* Tables */
-    table {{ width: 100%; border-collapse: collapse; }}
-    th, td {{ padding: 0.68rem 0.95rem; text-align: left; border-bottom: 1px solid #f1f5f9; font-size: 0.82rem; vertical-align: middle; }}
-    th {{ background: #f8fafc; color: var(--muted); font-size: 0.69rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--border); }}
-    tr.click-row {{ cursor: pointer; transition: background 0.1s; }}
-    tr.click-row:hover {{ background: #f8fafc; }}
-    tr:last-child td {{ border-bottom: none; }}
-    .sev-dot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 0.5rem; flex-shrink: 0; }}
-    .sev-dot.critical {{ background: #dc2626; }}
-    .sev-dot.high {{ background: #ea580c; }}
-    .sev-dot.medium {{ background: #d97706; }}
-    .sev-dot.low {{ background: #16a34a; }}
-    .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; }}
-    .code-chip {{
-      background: #f1f5f9; border: 1px solid #e2e8f0; color: #334155;
-      padding: 0.08rem 0.35rem; border-radius: 4px; font-size: 0.72rem; font-weight: 600;
-    }}
-    .muted-txt {{ color: var(--muted); font-size: 0.76rem; }}
-    .num {{ font-variant-numeric: tabular-nums; font-weight: 600; }}
-    .empty-row {{ text-align: center; padding: 1.75rem; color: var(--muted); }}
+  .btn {{
+    border-radius: 7px; padding: 7px 13px; font-size: 12.5px; font-weight: 500;
+    cursor: pointer; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink-2);
+    display: inline-flex; align-items: center; gap: 6px; transition: all 0.14s ease; white-space: nowrap; text-decoration: none;
+  }}
+  .btn:hover {{ background: #f9fafb; border-color: #9ca3af; }}
+  .btn-primary {{ background: var(--ink); color: #ffffff; border-color: var(--ink); }}
+  .btn-primary:hover {{ background: #1f2937; }}
+  .btn-accent {{ background: var(--accent); color: #ffffff; border-color: var(--accent); }}
+  .btn-accent:hover {{ background: #1d4ed8; }}
+  .btn-ghost {{ border: none; background: transparent; color: var(--accent); padding: 5px 8px; border-radius: 6px; font-size: 12.5px; font-weight: 500; cursor: pointer; text-decoration: none; }}
+  .btn-ghost:hover {{ background: var(--accent-soft); }}
 
-    /* Tags & Pills */
-    .tag {{
-      display: inline-block; padding: 0.14rem 0.5rem; border-radius: 5px;
-      font-size: 0.69rem; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap;
-    }}
-    .tag.healthy, .tag.risk-low, .tag.status-completed, .tag.status-merged, .tag.status-merged_as_is, .tag.status-merged_with_edits {{
-      background: var(--green-bg); color: var(--green);
-    }}
-    .tag.risk-medium, .tag.partial {{ background: var(--amber-bg); color: var(--amber); }}
-    .tag.risk-high {{ background: var(--orange-bg); color: var(--orange); }}
-    .tag.risk-critical, .tag.status-failed, .tag.status-closed_rejected {{ background: var(--red-bg); color: var(--red); }}
-    .tag.draft {{ background: var(--purple-bg); color: var(--purple); margin-left: 4px; }}
-    .tag.neutral, .tag.status-open, .tag.status-queued, .tag.status-running {{ background: var(--blue-soft); color: var(--blue); }}
-    .tag.muted {{ background: #f1f5f9; color: #475569; }}
+  .content {{ padding: 22px 28px 42px; max-width: 1480px; width: 100%; }}
+  .view-section {{ display: none; }}
+  .view-section.active {{ display: block; animation: fadeIn 0.14s ease; }}
+  @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(3px); }} to {{ opacity: 1; transform: translateY(0); }} }}
 
-    .link-btn {{
-      background: transparent; border: 1px solid var(--border-strong); color: var(--blue);
-      border-radius: 6px; padding: 0.26rem 0.55rem; font-size: 0.74rem; font-weight: 600;
-      cursor: pointer; white-space: nowrap;
-    }}
-    .link-btn:hover {{ background: var(--blue); color: #fff; border-color: var(--blue); }}
-    a.pr-link {{ color: var(--blue); font-weight: 600; text-decoration: none; white-space: nowrap; }}
-    a.pr-link:hover {{ text-decoration: underline; }}
+  /* Enqueue slide-down box */
+  .enqueue-box {{
+    display: none; background: var(--surface); border: 1px solid var(--accent-border);
+    border-radius: 10px; padding: 16px 20px; margin-bottom: 18px;
+  }}
+  .enqueue-box.open {{ display: block; }}
 
-    /* Activity Feed */
-    .feed-list {{ padding: 0.65rem 0.85rem; display: flex; flex-direction: column; gap: 0.55rem; }}
-    .feed-item {{
-      border-radius: 8px; padding: 0.65rem 0.8rem; border: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 0.65rem;
-      cursor: pointer; transition: transform 0.1s;
-    }}
-    .feed-item:hover {{ border-color: var(--blue); }}
-    .feed-item.crit {{ background: #fef2f2; border-color: #fecaca; }}
-    .feed-item.warn {{ background: #fffbeb; border-color: #fde68a; }}
-    .feed-item.good {{ background: #f0fdf4; border-color: #bbf7d0; }}
-    .feed-item.info {{ background: #f8fafc; border-color: #e2e8f0; }}
-    .feed-title {{ font-weight: 700; font-size: 0.8rem; color: var(--ink); }}
-    .feed-sub {{ font-size: 0.74rem; color: var(--muted); margin-top: 2px; }}
-    .feed-time {{ font-size: 0.7rem; color: var(--muted); white-space: nowrap; }}
+  /* KPI & Cards */
+  .kpi-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }}
+  @media (max-width: 1080px) {{ .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  .kpi-card {{
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 17px 19px; box-shadow: 0 1px 2px rgba(16,24,40,0.03);
+    transition: border-color 0.14s ease;
+  }}
+  .kpi-card.clickable {{ cursor: pointer; }}
+  .kpi-card.clickable:hover {{ border-color: var(--border-strong); }}
+  .kpi-lbl {{ font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.055em; color: var(--muted); }}
+  .kpi-val {{
+    font-size: 26px; font-weight: 600; color: var(--ink); letter-spacing: -0.025em;
+    margin-top: 6px; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  }}
+  .kpi-val .unit {{ font-size: 13px; font-weight: 500; color: var(--muted); }}
+  .kpi-sub {{ font-size: 12px; color: var(--muted); margin-top: 5px; }}
 
-    /* Filter Toolbar in PRs View */
-    .filter-bar {{
-      display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center;
-      margin-bottom: 0.85rem;
-    }}
-    .chip {{
-      background: var(--card); border: 1px solid var(--border-strong); color: var(--ink-2);
-      border-radius: 999px; padding: 0.28rem 0.7rem; font-size: 0.75rem; font-weight: 600; cursor: pointer;
-    }}
-    .chip.active {{ background: var(--blue); border-color: var(--blue); color: #fff; }}
-    select.flt {{
-      background: var(--card); border: 1px solid var(--border-strong); border-radius: 7px;
-      padding: 0.36rem 0.65rem; font-size: 0.79rem; color: var(--ink);
-    }}
+  .panel {{
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 1px 2px rgba(16,24,40,0.03); margin-bottom: 18px; overflow: hidden;
+  }}
+  .panel-head {{
+    padding: 14px 20px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  }}
+  .panel-title {{ font-size: 14.5px; font-weight: 600; color: var(--ink); margin: 0; }}
+  .panel-sub {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
+  .panel-meta {{ font-size: 11px; font-weight: 600; color: var(--muted); background: #f3f4f6; padding: 3px 9px; border-radius: 99px; white-space: nowrap; }}
 
-    /* Guardrails Cards */
-    .guard-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 0.9rem; }}
-    .guard-card {{
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.15rem;
-    }}
-    .guard-card h3 {{ margin: 0 0 0.35rem; font-size: 0.88rem; color: var(--ink); }}
-    .guard-card p {{ margin: 0; font-size: 0.8rem; color: var(--muted); }}
+  .two-col {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }}
+  .three-col {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }}
+  @media (max-width: 980px) {{ .two-col, .three-col {{ grid-template-columns: 1fr; }} }}
 
-    /* Trigger Job Modal Bar */
-    .enqueue-box {{
-      display: none; background: var(--card); border: 1px solid var(--blue);
-      border-radius: 10px; padding: 1rem 1.15rem; margin-bottom: 1rem;
-      box-shadow: 0 6px 20px rgba(37,99,235,0.12);
-    }}
-    .enqueue-box.open {{ display: block; }}
+  /* Tables */
+  table {{ width: 100%; border-collapse: collapse; }}
+  th {{
+    text-align: left; padding: 10px 16px; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted);
+    background: var(--surface-subtle); border-bottom: 1px solid var(--border); white-space: nowrap;
+  }}
+  td {{
+    padding: 12px 16px; border-bottom: 1px solid #f1f5f9;
+    font-size: 13px; color: var(--ink-2); vertical-align: middle;
+  }}
+  tr:last-child td {{ border-bottom: none; }}
+  tbody tr:hover {{ background: #f9fafb; }}
+  .empty-row {{ text-align: center; color: var(--muted); padding: 26px !important; }}
+  .cell-primary {{ font-weight: 600; color: var(--ink); white-space: nowrap; }}
+  .cell-secondary {{ font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 310px; }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }}
+  .code-chip {{ background: #f3f4f6; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; color: var(--ink-2); }}
 
-    /* Enterprise Light Slide-Over Impact Drawer */
-    .drawer-backdrop {{
-      display: none; position: fixed; inset: 0; background: rgba(15,23,42,0.48);
-      backdrop-filter: blur(3px); z-index: 80; justify-content: flex-end;
-    }}
-    .drawer-backdrop.open {{ display: flex; }}
-    .drawer {{
-      width: min(760px, 95vw); height: 100%; overflow-y: auto;
-      background: #f8fafc; border-left: 1px solid var(--border-strong);
-      padding: 1.4rem 1.65rem 2.5rem;
-      box-shadow: -12px 0 36px rgba(15,23,42,0.18);
-    }}
-    .drawer-head {{
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem;
-      border-bottom: 1px solid var(--border); padding-bottom: 0.95rem; margin-bottom: 1rem;
-    }}
-    .drawer-title {{ font-size: 1.1rem; font-weight: 800; color: var(--ink); }}
-    .drawer-sub {{ font-size: 0.8rem; color: var(--muted); margin-top: 3px; }}
-    .stat-strip {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.55rem; margin-bottom: 1rem; }}
-    @media (max-width: 640px) {{ .stat-strip {{ grid-template-columns: repeat(2, 1fr); }} }}
-    .stat-mini {{
-      background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.7rem;
-    }}
-    .stat-mini .lbl {{ font-size: 0.65rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }}
-    .stat-mini .val {{ font-size: 1.2rem; font-weight: 800; color: var(--ink); margin-top: 2px; }}
-    .d-card {{
-      background: #fff; border: 1px solid var(--border); border-radius: 9px;
-      padding: 0.9rem 1rem; margin-bottom: 0.85rem;
-    }}
-    .d-card.alert {{ background: #fef2f2; border-color: #fca5a5; }}
-    .d-card.warn {{ background: #fffbeb; border-color: #fcd34d; }}
-    .d-card.good {{ background: #f0fdf4; border-color: #86efac; }}
-    .d-card h3 {{ margin: 0 0 0.2rem; font-size: 0.76rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); }}
-    .d-card.alert h3 {{ color: var(--red); }}
-    .d-card.warn h3 {{ color: var(--amber); }}
-    .d-card.good h3 {{ color: var(--green); }}
-    .d-card .desc {{ font-size: 0.75rem; color: var(--muted); margin: 0 0 0.5rem; }}
-    .d-card ul {{ margin: 0; padding-left: 1.15rem; }}
-    .d-card li {{ margin: 0.32rem 0; font-size: 0.82rem; color: var(--ink-2); }}
-    .two-col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }}
-    @media (max-width: 640px) {{ .two-col {{ grid-template-columns: 1fr; }} }}
-    .check-row {{ display: flex; align-items: flex-start; gap: 0.55rem; margin: 0.45rem 0; font-size: 0.82rem; cursor: pointer; color: var(--ink-2); }}
-    .check-row input[type="checkbox"] {{ width: 15px; height: 15px; margin-top: 2px; accent-color: var(--blue); }}
-    .check-done {{ text-decoration: line-through; color: var(--muted); }}
-    .progress-bar {{ height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin: 0.45rem 0 0.65rem; }}
-    .progress-fill {{ height: 100%; background: linear-gradient(90deg, #2563eb, #16a34a); width: 0%; transition: width 0.2s; }}
-    .diff-box {{
-      background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 0.65rem 0.75rem;
-      overflow-x: auto; max-height: 290px; overflow-y: auto;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; line-height: 1.45;
-    }}
-    .diff-line {{ white-space: pre; padding: 0 4px; border-radius: 2px; }}
-    .diff-add {{ background: rgba(22,163,74,0.22); color: #86efac; }}
-    .diff-del {{ background: rgba(220,38,38,0.24); color: #fca5a5; }}
-    .diff-hunk {{ background: rgba(56,189,248,0.16); color: #7dd3fc; font-weight: 600; }}
-  </style>
+  /* Soft Pills */
+  .pill {{
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px;
+    border: 1px solid transparent; white-space: nowrap;
+  }}
+  .pill-neutral {{ background: #f3f4f6; color: #374151; border-color: #e5e7eb; }}
+  .pill-rose {{ background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }}
+  .pill-amber {{ background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }}
+  .pill-emerald {{ background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }}
+  .pill-indigo {{ background: var(--indigo-soft); color: var(--indigo); border-color: var(--indigo-border); }}
+  .pill-blue {{ background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }}
+
+  .meter-wrap {{ display: flex; align-items: center; gap: 8px; }}
+  .meter-track {{ width: 64px; height: 6px; background: #e5e7eb; border-radius: 99px; overflow: hidden; }}
+  .meter-fill {{ height: 100%; border-radius: 99px; }}
+
+  /* Forms & Filters */
+  .search-input {{
+    flex: 1; min-width: 240px; padding: 9px 13px; font-size: 13.5px;
+    border: 1px solid var(--border-strong); border-radius: 8px; background: #f9fafb; color: var(--ink);
+  }}
+  .search-input:focus {{ outline: none; border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px rgba(37,99,235,0.1); }}
+  .field-lbl {{ font-size: 11.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 4px; display: block; }}
+  .field-in {{ width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border-strong); font-size: 13px; background: #fff; color: var(--ink); }}
+  .slide-panel {{ display: none; padding: 18px 20px; border-bottom: 1px solid var(--border); background: #f9fafb; }}
+  .slide-panel.open {{ display: block; }}
+  .form-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; align-items: end; }}
+
+  .chip-row {{ display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; align-items: center; }}
+  .q-chip {{
+    font-size: 12px; font-weight: 500; padding: 4px 11px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-2);
+    cursor: pointer; transition: all 0.12s;
+  }}
+  .q-chip:hover, .q-chip.active {{ background: var(--ink); color: #fff; border-color: var(--ink); }}
+
+  /* Isometric Factory-Style Dependency Graph */
+  .graph-toolbar {{
+    padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  }}
+  .seg-group {{
+    display: inline-flex; background: #f3f4f6; padding: 3px; border-radius: 8px; border: 1px solid var(--border);
+  }}
+  .seg-btn {{
+    border: none; background: transparent; padding: 5px 12px; border-radius: 6px;
+    font-size: 12px; font-weight: 500; color: var(--muted); cursor: pointer; transition: all 0.14s;
+  }}
+  .seg-btn.active {{ background: #fff; color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }}
+
+  .graph-shell {{ display: grid; grid-template-columns: 1fr 415px; min-height: 550px; }}
+  @media (max-width: 1180px) {{ .graph-shell {{ grid-template-columns: 1fr; }} }}
+  .graph-stage {{
+    position: relative; overflow: auto; border-right: 1px solid var(--border);
+    background-color: #f8f9fb; transition: background-color 0.2s ease;
+  }}
+  .graph-stage.dark-canvas {{ background-color: #07090e; border-right-color: #1c2230; }}
+
+  .inspector {{ background: var(--surface); display: flex; flex-direction: column; max-height: 580px; }}
+  .insp-tabs {{
+    display: flex; border-bottom: 1px solid var(--border); background: var(--surface-subtle); padding: 0 12px;
+  }}
+  .insp-tab {{
+    border: none; background: transparent; padding: 11px 12px; font-size: 12px; font-weight: 600;
+    color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.14s;
+  }}
+  .insp-tab:hover {{ color: var(--ink); }}
+  .insp-tab.active {{ color: var(--ink); border-bottom-color: var(--ink); }}
+  .insp-body {{ padding: 16px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }}
+
+  .diff-card {{ border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #0d1117; }}
+  .diff-hdr {{
+    padding: 8px 12px; background: #161b22; border-bottom: 1px solid #30363d;
+    display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: #c9d1d9;
+  }}
+  .diff-lines {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; line-height: 1.55; padding: 8px 0; margin: 0; overflow-x: auto;
+  }}
+  .dl {{ padding: 1px 12px; white-space: pre; display: block; color: #c9d1d9; }}
+  .dl.hunk {{ color: #79c0ff; background: rgba(56,139,253,0.12); }}
+  .dl.del {{ color: #ffa198; background: rgba(248,81,73,0.18); }}
+  .dl.add {{ color: #7ee787; background: rgba(46,160,67,0.2); }}
+  .dl.cofix {{ color: #fcd34d; background: rgba(245,158,11,0.16); border-left: 3px solid #f59e0b; padding-left: 9px; }}
+
+  .insp-box {{ border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--surface-subtle); }}
+  .insp-kicker {{ font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 5px; }}
+  .cofix-row {{
+    display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--ink-2);
+    padding: 7px 9px; border-radius: 6px; background: var(--emerald-soft); border: 1px solid var(--emerald-border); margin-bottom: 6px;
+  }}
+  .conflict-row {{
+    display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--rose);
+    padding: 7px 9px; border-radius: 6px; background: var(--rose-soft); border: 1px solid var(--rose-border); margin-bottom: 6px;
+  }}
+  .mermaid-box {{
+    background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; overflow-x: auto; margin: 0; line-height: 1.55;
+  }}
+  .legend-bar {{
+    padding: 10px 18px; border-top: 1px solid var(--border); background: var(--surface);
+    display: flex; gap: 18px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--ink-2);
+  }}
+  .leg-item {{ display: inline-flex; align-items: center; gap: 7px; }}
+  .leg-dot {{ width: 9px; height: 9px; border-radius: 50%; }}
+  .leg-cube {{ width: 11px; height: 11px; border: 1.5px solid #475569; background: #1e293b; transform: rotate(45deg); border-radius: 2px; }}
+  .leg-dash {{ width: 22px; height: 0; border-top: 1.8px dashed #f97316; }}
+
+  /* Full Slide-Over Impact Drawer */
+  .drawer-backdrop {{
+    position: fixed; inset: 0; background: rgba(15,23,42,0.45); backdrop-filter: blur(2px);
+    display: none; justify-content: flex-end; z-index: 60;
+  }}
+  .drawer-backdrop.open {{ display: flex; }}
+  .drawer {{
+    width: min(760px, 96vw); height: 100vh; background: var(--surface);
+    box-shadow: -12px 0 32px rgba(15,23,42,0.18); display: flex; flex-direction: column;
+  }}
+  .drawer-head {{
+    padding: 18px 22px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  }}
+  .drawer-body {{ padding: 18px 22px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }}
+  .stat-strip {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }}
+  .stat-mini {{ border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface-subtle); }}
+  .stat-mini .l {{ font-size: 10px; font-weight: 600; text-transform: uppercase; color: var(--muted); }}
+  .stat-mini .v {{ font-size: 19px; font-weight: 700; margin-top: 2px; }}
+  .check-row {{ display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 4px 0; cursor: pointer; }}
+  .check-done {{ text-decoration: line-through; color: var(--muted); }}
+
+  /* Campaign & Docs Cards */
+  .camp-bar {{ height: 7px; background: #e5e7eb; border-radius: 99px; overflow: hidden; margin: 8px 0 10px; }}
+  .camp-fill {{ height: 100%; background: linear-gradient(90deg, #2563eb, #059669); border-radius: 99px; }}
+  .wave-strip {{ display: flex; gap: 6px; flex-wrap: wrap; }}
+  .wave-pill {{ font-size: 11.5px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--border); background: #fff; color: var(--ink-2); }}
+  .doc-grid {{ display: grid; grid-template-columns: 220px 1fr; gap: 18px; }}
+  @media (max-width: 900px) {{ .doc-grid {{ grid-template-columns: 1fr; }} }}
+  .doc-nav {{ display: flex; flex-direction: column; gap: 4px; }}
+  .doc-nav-btn {{
+    text-align: left; padding: 8px 12px; border-radius: 7px; border: 1px solid transparent;
+    background: transparent; font-size: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer;
+  }}
+  .doc-nav-btn:hover {{ background: #fff; border-color: var(--border); }}
+  .doc-nav-btn.active {{ background: #fff; border-color: var(--border-strong); color: var(--ink); font-weight: 600; }}
+  .doc-sec {{ display: none; }}
+  .doc-sec.active {{ display: block; }}
+  .code-block {{
+    background: #0d1117; color: #e2e8f0; padding: 12px 14px; border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; line-height: 1.55;
+  }}
+  .conn-card {{
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+    display: flex; flex-direction: column; gap: 8px;
+  }}
+</style>
 </head>
 <body>
+<div class="app-shell">
+  <!-- LEFT SIDEBAR -->
   <aside class="sidebar">
     <div class="sb-brand">
-      <div class="sb-logo" aria-hidden="true">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          <path d="m9 12 2 2 4-4"/>
-        </svg>
-      </div>
+      <div class="sb-logo">O</div>
       <div>
-        <div class="sb-name">OPENREMEDY</div>
-        <div class="sb-sub">Remediation Platform</div>
+        <div class="sb-name">OpenRemedy</div>
+        <div class="sb-sub">Remediation Control Plane</div>
       </div>
     </div>
 
     <div class="sb-group">
-      <div class="sb-label">Overview</div>
-      <button class="nav-item active" type="button" data-nav="summary" onclick="showView('summary')">
-        <span class="nav-left"><span class="nav-dot"></span>Executive Summary</span>
+      <div class="sb-label">Executive</div>
+      <button class="nav-item active" type="button" data-nav="exec" onclick="showView('exec')">
+        <span class="nav-left"><span class="nav-dot"></span>C-Level Exec View</span>
       </button>
-      <button class="nav-item" type="button" data-nav="ciso" onclick="showView('ciso')">
-        <span class="nav-left"><span class="nav-dot"></span>CISO / CTO Command</span>
-        <span class="nav-badge warn">EXEC</span>
+      <button class="nav-item" type="button" data-nav="warroom" onclick="showView('warroom')">
+        <span class="nav-left"><span class="nav-dot"></span>War Room</span>
+        <span id="nav-wr-badge" class="nav-count alert">LIVE</span>
       </button>
       <button class="nav-item" type="button" data-nav="jewels" onclick="showView('jewels')">
         <span class="nav-left"><span class="nav-dot"></span>Crown Jewels</span>
-        <span id="nav-cj-badge" class="nav-badge">T0/T1</span>
+        <span id="nav-cj-badge" class="nav-count">0</span>
+      </button>
+    </div>
+
+    <div class="sb-group">
+      <div class="sb-label">Remediation</div>
+      <button class="nav-item" type="button" data-nav="overview" onclick="showView('overview')">
+        <span class="nav-left"><span class="nav-dot"></span>Platform Overview</span>
       </button>
       <button class="nav-item" type="button" data-nav="graph" onclick="showView('graph')">
         <span class="nav-left"><span class="nav-dot"></span>Dependency Graph</span>
-        <span class="nav-badge good">SVG</span>
+        <span class="nav-count">Flow</span>
       </button>
       <button class="nav-item" type="button" data-nav="prs" onclick="showPRsFiltered('','')">
         <span class="nav-left"><span class="nav-dot"></span>Pull Requests</span>
-        <span class="nav-badge">{total_prs}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="jobs" onclick="showView('jobs')">
-        <span class="nav-left"><span class="nav-dot"></span>Jobs &amp; Pipelines</span>
-        <span class="nav-badge">{len(jobs)}</span>
+        <span class="nav-count">{total_prs}</span>
       </button>
       <button class="nav-item" type="button" data-nav="campaigns" onclick="showView('campaigns')">
         <span class="nav-left"><span class="nav-dot"></span>Fleet Campaigns</span>
-        <span class="nav-badge {'good' if active_campaigns_count else ''}">{len(campaign_list)}</span>
+        <span class="nav-count">{len(campaign_list)}</span>
       </button>
       <button class="nav-item" type="button" data-nav="sla" onclick="showView('sla')">
         <span class="nav-left"><span class="nav-dot"></span>SLA &amp; Waivers</span>
-        <span class="nav-badge {'crit' if sla_breached_count else 'good'}">{sla_breached_count if sla_breached_count else len(waiver_list)}</span>
+        <span class="nav-count {'alert' if sla_breached_count else ''}">{sla_breached_count if sla_breached_count else len(waiver_list)}</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="jobs" onclick="showView('jobs')">
+        <span class="nav-left"><span class="nav-dot"></span>Jobs &amp; Pipelines</span>
+        <span class="nav-count">{len(jobs)}</span>
       </button>
     </div>
 
     <div class="sb-group">
       <div class="sb-label">Security Domains</div>
-      <button class="nav-item" type="button" data-nav="dom-package" onclick="showPRsFiltered('package','')">
-        <span class="nav-left"><span class="nav-dot"></span>Packages (SCA)</span>
-        <span class="nav-badge {pkg_tone}">{pkg_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-container" onclick="showPRsFiltered('container','')">
-        <span class="nav-left"><span class="nav-dot"></span>Containers</span>
-        <span class="nav-badge {cnt_tone}">{cnt_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-code" onclick="showPRsFiltered('code','')">
-        <span class="nav-left"><span class="nav-dot"></span>Code (SAST)</span>
-        <span class="nav-badge {cod_tone}">{cod_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-iac" onclick="showPRsFiltered('iac','')">
-        <span class="nav-left"><span class="nav-dot"></span>Infra-as-Code</span>
-        <span class="nav-badge {iac_tone}">{iac_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-cloud" onclick="showPRsFiltered('cloud','')">
-        <span class="nav-left"><span class="nav-dot"></span>Cloud Posture</span>
-        <span class="nav-badge {cld_tone}">{cld_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-api" onclick="showPRsFiltered('api','')">
-        <span class="nav-left"><span class="nav-dot"></span>API Security</span>
-        <span class="nav-badge {api_tone}">{api_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-cicd" onclick="showPRsFiltered('cicd','')">
-        <span class="nav-left"><span class="nav-dot"></span>CI/CD Supply Chain</span>
-        <span class="nav-badge {cicd_tone}">{cicd_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-secrets" onclick="showPRsFiltered('secrets','')">
-        <span class="nav-left"><span class="nav-dot"></span>Secrets</span>
-        <span class="nav-badge {sec_tone}">{sec_score}</span>
-      </button>
-      <button class="nav-item" type="button" data-nav="dom-critical" onclick="showPRsFiltered('','critical')">
-        <span class="nav-left"><span class="nav-dot"></span>Critical Blast Risk</span>
-        <span class="nav-badge {'crit' if risk_counts['critical'] else 'good'}">{risk_counts['critical']}</span>
-      </button>
+      <button class="nav-item" type="button" data-nav="dom-package" onclick="showPRsFiltered('package','')"><span class="nav-left"><span class="nav-dot"></span>Packages (SCA)</span><span class="nav-count">{dom_counts['package']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-container" onclick="showPRsFiltered('container','')"><span class="nav-left"><span class="nav-dot"></span>Containers</span><span class="nav-count">{dom_counts['container']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-code" onclick="showPRsFiltered('code','')"><span class="nav-left"><span class="nav-dot"></span>Code (SAST)</span><span class="nav-count">{dom_counts['code']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-iac" onclick="showPRsFiltered('iac','')"><span class="nav-left"><span class="nav-dot"></span>Infra-as-Code</span><span class="nav-count">{dom_counts['iac']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-cloud" onclick="showPRsFiltered('cloud','')"><span class="nav-left"><span class="nav-dot"></span>Cloud Posture</span><span class="nav-count">{dom_counts['cloud']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-api" onclick="showPRsFiltered('api','')"><span class="nav-left"><span class="nav-dot"></span>API Security</span><span class="nav-count">{dom_counts['api']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-cicd" onclick="showPRsFiltered('cicd','')"><span class="nav-left"><span class="nav-dot"></span>CI/CD Supply Chain</span><span class="nav-count">{dom_counts['cicd']}</span></button>
+      <button class="nav-item" type="button" data-nav="dom-secrets" onclick="showPRsFiltered('secrets','')"><span class="nav-left"><span class="nav-dot"></span>Secrets</span><span class="nav-count">{dom_counts['secrets']}</span></button>
     </div>
 
     <div class="sb-group">
       <div class="sb-label">Operations</div>
-      <button class="nav-item" type="button" data-nav="guardrails" onclick="showView('guardrails')">
-        <span class="nav-left"><span class="nav-dot"></span>Policy &amp; Guardrails</span>
+      <button class="nav-item" type="button" data-nav="connectors" onclick="showView('connectors')">
+        <span class="nav-left"><span class="nav-dot"></span>Connectors</span>
+        <span id="nav-conn-badge" class="nav-count">UI</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="metrics" onclick="showView('metrics')">
+        <span class="nav-left"><span class="nav-dot"></span>Metrics &amp; Prometheus</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="docs" onclick="showView('docs')">
+        <span class="nav-left"><span class="nav-dot"></span>Documentation</span>
       </button>
       <a class="nav-item" href="/docs" target="_blank" rel="noopener noreferrer">
         <span class="nav-left"><span class="nav-dot"></span>OpenAPI /docs</span>
-        <span class="nav-badge">API</span>
+        <span class="nav-count">API</span>
       </a>
-      <a class="nav-item" href="/metrics" target="_blank" rel="noopener noreferrer">
-        <span class="nav-left"><span class="nav-dot"></span>Prometheus Metrics</span>
-        <span class="nav-badge">9090</span>
-      </a>
+      <button class="nav-item" type="button" data-nav="guardrails" onclick="showView('guardrails')">
+        <span class="nav-left"><span class="nav-dot"></span>Policy &amp; Guardrails</span>
+      </button>
     </div>
 
     <div class="sb-footer">
-      <span>v{esc(__version__)} · Apache-2.0</span>
+      <span>v{esc(__version__)} &middot; Apache-2.0</span>
       <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
     </div>
   </aside>
 
+  <!-- RIGHT WORKSPACE -->
   <div class="workspace">
     <header class="topbar">
       <div>
-        <h1 id="page-title" class="top-title">Executive Summary</h1>
-        <div id="page-sub" class="top-sub">Evidence window: {esc(latest_ts)} &middot; 8 security domains &middot; Pre-PR Blast Radius active</div>
+        <h1 id="page-title" class="top-title">C-Level Exec View</h1>
+        <div id="page-sub" class="top-sub">Crown Jewel risk posture, engineering velocity, bottleneck split &amp; waiver debt &middot; {esc(latest_ts)}</div>
       </div>
-      <div class="top-controls">
-        <span class="env-pill">CONTROL PLANE</span>
-        <input id="global-search" class="top-search" type="search" placeholder="Search current view..." oninput="handleGlobalSearch(this.value)" />
-        <button class="btn" type="button" onclick="exportReportJson()">Export JSON</button>
+      <div class="top-actions">
+        <a class="btn" href="/api/v1/executive/brief?format=markdown" target="_blank" rel="noopener noreferrer">Export Markdown</a>
+        <a class="btn" href="/api/v1/executive/brief?format=html" target="_blank" rel="noopener noreferrer">Board Brief (PDF) &#8599;</a>
         <button class="btn btn-primary" type="button" onclick="toggleEnqueue()">+ Trigger Job</button>
       </div>
     </header>
 
     <div class="content">
       <div id="enqueue-box" class="enqueue-box">
-        <div style="font-weight:700;margin-bottom:0.2rem;color:var(--ink);">Enqueue Remediation Job</div>
-        <div class="muted-txt" style="margin-bottom:0.65rem;">
-          Queues an asynchronous remediation job via <code>POST /api/v1/jobs</code> for <code>openremedy worker</code>. Automatically rate-limited to <strong>{int(max_open_prs_per_repo)} open PR(s)</strong> per repository.
-        </div>
-        <div style="display:flex;gap:0.55rem;flex-wrap:wrap;align-items:center;">
-          <input id="eq-repo" class="top-search" style="flex:1;min-width:260px;" placeholder="https://github.com/org/service-repo" />
-          <input id="eq-source" class="top-search" style="width:150px;" value="ui:manual" />
-          <button class="btn btn-primary" type="button" onclick="submitJob()">Queue Job</button>
+        <div style="font-weight:600;margin-bottom:4px;color:var(--ink);">Enqueue Remediation Job</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Rate-limited to <strong>{int(max_open_prs_per_repo)} open PR(s)</strong> per repository via <code>POST /api/v1/jobs</code>.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="eq-repo" class="search-input" placeholder="https://github.com/org/service-repo" />
+          <input id="eq-source" class="field-in" style="width:150px;" value="ui:manual" />
+          <button class="btn btn-accent" type="button" onclick="submitJob()">Queue Job</button>
           <button class="btn" type="button" onclick="toggleEnqueue()">Cancel</button>
-          <span id="eq-status" class="muted-txt" style="color:var(--blue);font-weight:600;"></span>
+          <span id="eq-status" style="font-size:12px;font-weight:600;color:var(--accent);"></span>
         </div>
       </div>
 
-      <div class="posture-bar">
-        <div class="posture-left">
-          <strong>Remediation posture</strong>
-          <span class="status-ok">ALL CORE PIPELINES ONLINE</span>
-          <span class="posture-meta">Blast Radius coverage: <strong>{inspected_pct}%</strong></span>
-          <span class="posture-meta">Auto-Draft Gate: <strong>CRITICAL / HIGH / MEDIUM</strong></span>
-        </div>
-        <div class="posture-meta">Never auto-merged &middot; <strong>{int(metrics['open_prs'])}</strong> open PR(s) awaiting human review</div>
-      </div>
+      <!-- ==================== VIEW 1: C-LEVEL EXEC VIEW (DEFAULT LANDING) ==================== -->
+      <section id="view-exec" class="view-section active">
+        <div id="ciso-kpis" class="kpi-grid"></div>
 
-      <!-- VIEW 1: EXECUTIVE SUMMARY -->
-      <section id="view-summary" class="view-section active">
-        <div class="exec-hero">
-          <div class="gauge-card">
-            <div class="gauge-wrap">
-              <svg width="112" height="112" viewBox="0 0 112 112" aria-label="Remediation Safety Score">
-                <circle cx="56" cy="56" r="44" fill="none" stroke="#e2e8f0" stroke-width="9"></circle>
-                <circle cx="56" cy="56" r="44" fill="none" stroke="#15803d" stroke-width="9"
-                        stroke-linecap="round"
-                        stroke-dasharray="{ring_circumference:.2f}"
-                        stroke-dashoffset="{ring_offset}"
-                        transform="rotate(-90 56 56)"></circle>
-              </svg>
-              <div class="gauge-center">
-                <div class="gauge-num">{posture_score}</div>
-                <div class="gauge-lbl">OVERALL</div>
-              </div>
-            </div>
-            <div class="gauge-title">Remediation Posture</div>
-            <div class="gauge-sub">8 domains &middot; {total_prs} tracked PRs</div>
-          </div>
-
-          <div class="metric-grid">
-            <div class="m-card" onclick="showPRsFiltered('package','')">
-              <div class="m-label">Packages (SCA)</div>
-              <div class="m-val {pkg_tone}">{pkg_score}</div>
-              <div class="m-sub">{esc(pkg_sub)}</div>
-            </div>
-            <div class="m-card" onclick="showPRsFiltered('container','')">
-              <div class="m-label">Containers (Docker)</div>
-              <div class="m-val {cnt_tone}">{cnt_score}</div>
-              <div class="m-sub">{esc(cnt_sub)}</div>
-            </div>
-            <div class="m-card" onclick="showPRsFiltered('code','')">
-              <div class="m-label">Code (SAST)</div>
-              <div class="m-val {cod_tone}">{cod_score}</div>
-              <div class="m-sub">{esc(cod_sub)}</div>
-            </div>
-            <div class="m-card" onclick="showPRsFiltered('iac','')">
-              <div class="m-label">Infra-as-Code (IaC)</div>
-              <div class="m-val {iac_tone}">{iac_score}</div>
-              <div class="m-sub">{esc(iac_sub)}</div>
-            </div>
-            <div class="m-card" onclick="showPRsFiltered('','critical')">
-              <div class="m-label">Blast Radius Guard</div>
-              <div class="m-val {'crit' if total_conflicts else 'good'}">{guard_pct}%</div>
-              <div class="m-sub">{int(metrics.get('draft_prs', 0))} auto-drafted &middot; {total_conflicts} peer conflict(s)</div>
-            </div>
-            <div class="m-card" onclick="showPRsFiltered('','')">
-              <div class="m-label">Merge Rate &amp; VEX</div>
-              <div class="m-val blue">{merge_pct}%</div>
-              <div class="m-sub">{int(metrics['merged_prs'])} merged &middot; {int(metrics['vex_suppressed_total'])} VEX suppressed</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="sec-title">
-          <span>Live Remediation Telemetry by Domain &amp; Control</span>
-          <span class="sec-sub">Computed directly from tracked PRs, blast-radius reports, and control-plane jobs</span>
-        </div>
-        <div class="cov-grid">
-          <div class="cov-card">
-            <div class="cov-head">
+        <!-- Row 2: Moved ABOVE Toxic Combinations (Bottlenecks + Waiver Debt) -->
+        <div class="two-col">
+          <div class="panel" style="margin-bottom:0;">
+            <div class="panel-head">
               <div>
-                <div class="cov-name">Packages &amp; Lockfiles (SCA)</div>
-                <div class="cov-tool">TRIVY &middot; GRYPE &middot; CO-UPGRADE</div>
+                <h2 class="panel-title">PR Review Bottlenecks by Team</h2>
+                <div class="panel-sub">Where verified security PRs wait longest for human merge</div>
               </div>
-              <span class="tag {'healthy' if dom_counts['package'] else 'muted'}">{'Active' if dom_counts['package'] else 'Standby'}</span>
+              <span class="panel-meta">AVG WAIT</span>
             </div>
-            <div class="cov-stat blue">{dom_counts['package']} PR(s)</div>
-            <div class="cov-desc">{dom_high_risk['package']} high/crit blast risk &middot; {total_conflicts} peer conflict(s) detected across tracked manifests.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round(dom_counts['package'] * 100 / max(total_prs, 1)))}%"></div></div>
+            <div id="ciso-velocity-box" style="padding:16px 20px;"></div>
           </div>
 
-          <div class="cov-card">
-            <div class="cov-head">
+          <div class="panel" style="margin-bottom:0;">
+            <div class="panel-head">
               <div>
-                <div class="cov-name">Containers &amp; IaC Hardening</div>
-                <div class="cov-tool">CHECKOV &middot; TRIVY CONFIG &middot; DOCKER</div>
+                <h2 class="panel-title">Risk-Acceptance Debt Ledger</h2>
+                <div class="panel-sub">Active time-bound waivers requiring executive visibility</div>
               </div>
-              <span class="tag {'healthy' if (dom_counts['container'] + dom_counts['iac']) else 'muted'}">{'Active' if (dom_counts['container'] + dom_counts['iac']) else 'Standby'}</span>
-            </div>
-            <div class="cov-stat blue">{dom_counts['container'] + dom_counts['iac']} PR(s)</div>
-            <div class="cov-desc">{dom_counts['iac']} IaC (Terraform/K8s) + {dom_counts['container']} Container PR(s) &middot; {dom_high_risk['container'] + dom_high_risk['iac']} high/crit risk.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round((dom_counts['container'] + dom_counts['iac']) * 100 / max(total_prs, 1)))}%"></div></div>
-          </div>
-
-          <div class="cov-card">
-            <div class="cov-head">
-              <div>
-                <div class="cov-name">Static Analysis (SAST)</div>
-                <div class="cov-tool">SEMGREP &middot; CODEQL &middot; LLM FALLBACK</div>
-              </div>
-              <span class="tag {'healthy' if dom_counts['code'] else 'muted'}">{'Active' if dom_counts['code'] else 'Standby'}</span>
-            </div>
-            <div class="cov-stat blue">{dom_counts['code']} PR(s)</div>
-            <div class="cov-desc">{dom_high_risk['code']} high/crit code PR(s) &middot; AST caller, signature &amp; unit-test coverage verified offline.</div>
-            <div class="cov-bar"><div class="cov-fill blue" style="width:{min(100, round(dom_counts['code'] * 100 / max(total_prs, 1)))}%"></div></div>
-          </div>
-
-          <div class="cov-card">
-            <div class="cov-head">
-              <div>
-                <div class="cov-name">Pre-PR Blast Radius Coverage</div>
-                <div class="cov-tool">IMPACT ANALYZER &middot; AUTO-DRAFT GATE</div>
-              </div>
-              <span class="tag {'healthy' if inspected_pct >= 90 else 'partial'}">{'Healthy' if inspected_pct >= 90 else 'Partial'}</span>
-            </div>
-            <div class="cov-stat green">{inspected_pct}%</div>
-            <div class="cov-desc">{inspected_prs} of {total_prs} tracked PR(s) carry full impact reports &middot; {total_warnings} runtime warning(s) surfaced.</div>
-            <div class="cov-bar"><div class="cov-fill green" style="width:{inspected_pct}%"></div></div>
-          </div>
-
-          <div class="cov-card">
-            <div class="cov-head">
-              <div>
-                <div class="cov-name">Closed-Loop Merge &amp; OpenVEX</div>
-                <div class="cov-tool">FIX-MEMORY &middot; OPENVEX V0.2.0</div>
-              </div>
-              <span class="tag {'healthy' if (int(metrics['merged_prs']) + int(metrics['vex_suppressed_total'])) > 0 else 'muted'}">{'Learning' if (int(metrics['merged_prs']) + int(metrics['vex_suppressed_total'])) > 0 else 'Ready'}</span>
-            </div>
-            <div class="cov-stat green">{merge_pct}%</div>
-            <div class="cov-desc">{int(metrics['merged_prs'])} merged into Fix-Memory &middot; {int(metrics['rejected_prs'])} rejected &middot; {int(metrics['vex_suppressed_total'])} VEX suppressed.</div>
-            <div class="cov-bar"><div class="cov-fill green" style="width:{min(100, merge_pct)}%"></div></div>
-          </div>
-
-          <div class="cov-card">
-            <div class="cov-head">
-              <div>
-                <div class="cov-name">Pipeline Jobs &amp; Rate Limiter</div>
-                <div class="cov-tool">WORKER QUEUE &middot; WEBHOOKS</div>
-              </div>
-              <span class="tag {'healthy' if int(metrics['jobs_total']) > 0 else 'partial'}">{'Healthy' if int(metrics['jobs_total']) > 0 else 'Idle'}</span>
-            </div>
-            <div class="cov-stat amber">{int(metrics['jobs_total'])} Job(s)</div>
-            <div class="cov-desc">{int(metrics.get('jobs_by_status', {}).get('completed', 0))} completed &middot; {int(metrics.get('jobs_by_status', {}).get('failed', 0))} failed &middot; Cap {int(max_open_prs_per_repo)} open PRs/repo.</div>
-            <div class="cov-bar"><div class="cov-fill amber" style="width:{round(int(metrics.get('jobs_by_status', {}).get('completed', 0)) * 100 / max(int(metrics['jobs_total']), 1)) if int(metrics['jobs_total']) else 0}%"></div></div>
-          </div>
-        </div>
-
-        <div class="split-grid">
-          <div class="panel-card">
-            <div class="panel-header">
-              <h2>Pull Requests Requiring Attention</h2>
-              <span class="panel-count">{high_crit_total} HIGH/CRIT OF {total_prs}</span>
+              <span id="ciso-debt-count" class="panel-meta">0 ACTIVE</span>
             </div>
             <table>
-              <thead>
-                <tr>
-                  <th>Remediation PR &amp; FixUnit</th>
-                  <th>Blast Risk</th>
-                  <th>Impact Findings</th>
-                  <th style="text-align:right;">Action</th>
-                </tr>
-              </thead>
-              <tbody>{attention_rows}</tbody>
+              <thead><tr><th>CVE / Rule</th><th>Asset</th><th>Approver</th><th>Expires</th></tr></thead>
+              <tbody id="ciso-debt-tbody"><tr><td colspan="4" class="empty-row">Loading ledger...</td></tr></tbody>
             </table>
           </div>
+        </div>
 
-          <div class="panel-card">
-            <div class="panel-header">
-              <h2>Remediation Activity Feed</h2>
-              <span class="panel-count">{total_prs + len(jobs)} EVENTS</span>
+        <!-- Row 3: Toxic Combinations Spotlight -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Toxic Combinations Spotlight</h2>
+              <div class="panel-sub">Crown Jewel + exposure + exploitability + verified patch readiness</div>
             </div>
-            <div class="feed-list">{feed_items}</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 2: FULL PULL REQUESTS & BLAST RADIUS EXPLORER -->
-      <section id="view-prs" class="view-section">
-        <div class="filter-bar">
-          <button class="chip active" type="button" data-chip-risk="" onclick="setRiskChip('')">All ({total_prs})</button>
-          <button class="chip" type="button" data-chip-risk="critical" onclick="setRiskChip('critical')">CRITICAL ({risk_counts['critical']})</button>
-          <button class="chip" type="button" data-chip-risk="high" onclick="setRiskChip('high')">HIGH ({risk_counts['high']})</button>
-          <button class="chip" type="button" data-chip-risk="medium" onclick="setRiskChip('medium')">MEDIUM ({risk_counts['medium']})</button>
-          <button class="chip" type="button" data-chip-risk="low" onclick="setRiskChip('low')">LOW ({risk_counts['low']})</button>
-          <select id="f-domain" class="flt" onchange="filterPRs()">
-            <option value="">All Domains</option>
-            <option value="package">Packages (SCA)</option>
-            <option value="container">Containers (Docker)</option>
-            <option value="code">Code (SAST)</option>
-            <option value="iac">Infra-as-Code (IaC)</option>
-            <option value="cloud">Cloud Posture (CSPM)</option>
-            <option value="api">API Security (OpenAPI)</option>
-            <option value="cicd">CI/CD Supply Chain</option>
-            <option value="secrets">Secrets (Gitleaks)</option>
-          </select>
-          <select id="f-outcome" class="flt" onchange="filterPRs()">
-            <option value="">All Outcomes</option>
-            <option value="open">Open</option>
-            <option value="merged">Merged</option>
-            <option value="closed_rejected">Rejected / VEX</option>
-          </select>
-        </div>
-        <div class="panel-card">
-          <table>
-            <thead>
-              <tr>
-                <th>FixUnit &amp; Change Summary</th>
-                <th>Domain</th>
-                <th>Blast Risk &amp; Warnings</th>
-                <th>CVE Sev</th>
-                <th>Outcome</th>
-                <th>PR</th>
-                <th style="text-align:right;">Inspect</th>
-              </tr>
-            </thead>
-            <tbody id="pr-tbody">{pr_rows}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- VIEW 3: REMEDIATION JOBS -->
-      <section id="view-jobs" class="view-section">
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2>Remediation Pipeline Jobs</h2>
-            <span class="panel-count">{len(jobs)} TOTAL</span>
+            <span id="ciso-tox-count" class="panel-meta">0 ACTIVE</span>
           </div>
           <table>
             <thead>
-              <tr><th>Job ID</th><th>Repository</th><th>Trigger Source</th><th>Status</th><th>Findings</th><th>PRs Opened</th><th>Created</th></tr>
-            </thead>
-            <tbody>{job_rows}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- VIEW 4: FLEET REMEDIATION CAMPAIGNS -->
-      <section id="view-campaigns" class="view-section">
-        <div id="camp-toast" class="muted-txt" style="margin-bottom:0.75rem;font-weight:600;color:var(--blue);"></div>
-        {campaign_cards_html}
-      </section>
-
-      <!-- VIEW 5: SLA & TIME-BOUND WAIVERS -->
-      <section id="view-sla" class="view-section">
-        <div id="sla-toast" class="muted-txt" style="margin-bottom:0.75rem;font-weight:600;color:var(--blue);"></div>
-        {sla_waivers_html}
-      </section>
-
-      <!-- VIEW 6: POLICY & SAFETY GUARDRAILS -->
-      <section id="view-guardrails" class="view-section">
-        <div class="guard-grid">
-          <div class="guard-card">
-            <h3>1. Auto-Draft High-Impact Policy Gate</h3>
-            <p>Default <code>auto_draft_min_risk: medium</code> opens every <strong>CRITICAL</strong>, <strong>HIGH</strong>, and <strong>MEDIUM</strong> blast-radius PR as a <strong>Draft PR</strong> so breaking upgrades or runtime changes never merge blindly.</p>
-          </div>
-          <div class="guard-card">
-            <h3>2. Offline Dependency &amp; Runtime Impact</h3>
-            <p>Analyzes lockfiles, sibling peer constraints (e.g., <code>requests &lt; 2.31</code> vs <code>urllib3 2.x</code>), Python/JS/Java/Go call-sites, Dockerfile/K8s/Terraform side-effects, and Backstage service consumers with zero external network calls.</p>
-          </div>
-          <div class="guard-card">
-            <h3>3. Transparent Verified vs. Blind Spots</h3>
-            <p>Every PR explicitly separates what OpenRemedy verified locally (policy guard, build, tests, rescan) from what was <em>not</em> executed (live staging traffic, external consumers, cloud <code>terraform plan</code>).</p>
-          </div>
-          <div class="guard-card">
-            <h3>4. Anti-Cheat &amp; Secret Redaction</h3>
-            <p><code>PatchPolicyGuard</code> blocks inline scanner suppressions (<code># nosec</code>, <code>nosemgrep</code>), deleted test assertions, CI edits, and hardcoded secrets. LLM prompts and CI logs are scrubbed automatically.</p>
-          </div>
-          <div class="guard-card">
-            <h3>5. Per-Repo PR Rate Limiting</h3>
-            <p>Enforces a per-repository open PR ceiling (Control Plane cap: <strong>{int(max_open_prs_per_repo)}</strong>; repo policy: <code>max_prs_per_run</code>) to prevent developer alert fatigue.</p>
-          </div>
-          <div class="guard-card">
-            <h3>6. Closed-Loop Fix-Memory &amp; OpenVEX</h3>
-            <p>Merged PRs promote verified diffs into <code>FixMemoryStore</code>; rejected PRs with dismissal reasons automatically emit <strong>OpenVEX v0.2.0</strong> <code>not_affected</code> statements.</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 7: CISO / CTO EXECUTIVE COMMAND CENTER -->
-      <section id="view-ciso" class="view-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:1rem;">
-          <div class="muted-txt">Decision-grade executive intelligence beyond BAU metrics: Crown Jewel posture, Toxic Combinations, Zero-Day War Room &amp; CTO engineering velocity.</div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-            <a class="btn" href="/api/v1/executive/brief?format=markdown" target="_blank" rel="noopener noreferrer">Download Markdown Brief</a>
-            <a class="btn btn-primary" href="/api/v1/executive/brief?format=html" target="_blank" rel="noopener noreferrer">Export Board Brief (Print / PDF) &#8599;</a>
-          </div>
-        </div>
-
-        <div id="ciso-kpis" class="metric-grid" style="margin-bottom:1.15rem;"></div>
-
-        <!-- Zero-Day Instant War Room -->
-        <div class="panel-card" style="margin-bottom:1.15rem;border-color:#fca5a5;">
-          <div class="panel-header" style="background:#fef2f2;">
-            <h2 style="color:#991b1b;">Zero-Day War Room &mdash; &ldquo;Are Our Crown Jewels Exposed Right Now?&rdquo;</h2>
-            <span class="panel-count" style="background:#fee2e2;color:#b91c1c;">INSTANT BLAST QUERY</span>
-          </div>
-          <div style="padding:1rem 1.2rem;">
-            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;align-items:center;margin-bottom:0.85rem;">
-              <input id="zd-input" class="top-search" style="flex:1;min-width:260px;" placeholder="Search CVE ID, package, or keyword (e.g. openssl, urllib3, CVE-2024, xstream)..." onkeydown="if(event.key==='Enter')runZeroDaySearch()" />
-              <button class="btn btn-primary" type="button" onclick="runZeroDaySearch()">Check Crown Jewel Exposure</button>
-              <button id="zd-launch-btn" class="btn" type="button" style="display:none;border-color:#dc2626;color:#b91c1c;" onclick="launchZeroDayCampaign()">1-Click Launch Canary Campaign</button>
-              <span id="zd-status" class="muted-txt" style="font-weight:600;"></span>
-            </div>
-            <div id="zd-results" class="muted-txt">Enter a CVE or package name above to pinpoint affected Crown Jewels, internet-facing exposure, and ready patches in &lt; 1s.</div>
-          </div>
-        </div>
-
-        <!-- Toxic Combinations Spotlight -->
-        <div class="panel-card" style="margin-bottom:1.15rem;">
-          <div class="panel-header">
-            <h2>Toxic Combinations Spotlight (Crown Jewel + Exposure + Exploitable + Fix Ready)</h2>
-            <span id="ciso-tox-count" class="panel-count">0 ACTIVE</span>
-          </div>
-          <table>
-            <thead>
-              <tr><th>Business Asset</th><th>Severity</th><th>Blast Risk</th><th>Score</th><th>Attack-Path Risk Factors</th><th>Owner</th><th style="text-align:right;">Graph</th></tr>
+              <tr><th>Business Asset</th><th>Severity</th><th>Blast Risk</th><th>Toxicity</th><th>Risk Factors</th><th>Owner</th><th style="text-align:right;">Inspect</th></tr>
             </thead>
             <tbody id="ciso-tox-tbody"><tr><td colspan="7" class="empty-row">Loading executive intelligence...</td></tr></tbody>
           </table>
         </div>
+      </section>
 
-        <!-- CTO Engineering Velocity & Waiver Debt Ledger -->
-        <div class="two-col" style="margin-bottom:1.15rem;">
-          <div class="panel-card">
-            <div class="panel-header">
-              <h2>CTO Engineering Velocity &amp; Bottleneck Split</h2>
-              <span class="panel-count">MTTVP vs. MTTM</span>
-            </div>
-            <div id="ciso-velocity-box" style="padding:1rem 1.2rem;"></div>
+      <!-- ==================== VIEW 2: DEDICATED WAR ROOM ==================== -->
+      <section id="view-warroom" class="view-section">
+        <div class="panel" style="padding:18px 20px;">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <input id="zd-input" class="search-input" placeholder="Search any CVE, package, app, API, rule ID, or zero-day (e.g. urllib3, xstream, openssl, AWS, CVE-2024)..." onkeydown="if(event.key==='Enter')runWarRoomSearch()" />
+            <button class="btn btn-primary" type="button" onclick="runWarRoomSearch()">Search Fleet</button>
+            <button id="zd-launch-btn" class="btn" type="button" style="display:none;border-color:var(--rose-border);color:var(--rose);" onclick="launchWarRoomCampaign()">Launch Canary Campaign</button>
           </div>
-          <div class="panel-card">
-            <div class="panel-header">
-              <h2>Risk-Acceptance / Waiver Debt Ledger</h2>
-              <span id="ciso-debt-count" class="panel-count">0 ACTIVE</span>
-            </div>
-            <table>
-              <thead><tr><th>Waiver</th><th>CVE / Rule</th><th>Asset</th><th>Approver</th><th>Expires</th></tr></thead>
-              <tbody id="ciso-debt-tbody"><tr><td colspan="5" class="empty-row">Loading ledger...</td></tr></tbody>
-            </table>
+          <div class="chip-row">
+            <span style="font-size:11.5px;color:var(--muted);font-weight:600;">Quick Queries:</span>
+            <button class="q-chip" type="button" onclick="quickWarQuery('FIX')">All Tracked PRs</button>
+            <button class="q-chip" type="button" onclick="quickWarQuery('urllib3')">urllib3</button>
+            <button class="q-chip" type="button" onclick="quickWarQuery('xstream')">xstream</button>
+            <button class="q-chip" type="button" onclick="quickWarQuery('python')">python / container</button>
+            <button class="q-chip" type="button" onclick="quickWarQuery('aws')">Cloud / AWS</button>
+            <span id="zd-status" style="font-size:12px;color:var(--muted);margin-left:auto;font-weight:500;"></span>
           </div>
+        </div>
+
+        <div id="wr-kpis" class="kpi-grid">
+          <div class="kpi-card"><div class="kpi-lbl">Matched Crown Jewels</div><div class="kpi-val" id="wr-k-cj">0</div><div class="kpi-sub">Tier-0 &amp; Tier-1 priority assets</div></div>
+          <div class="kpi-card"><div class="kpi-lbl">Internet-Facing</div><div class="kpi-val" id="wr-k-inet">0</div><div class="kpi-sub">Public Ingress / LoadBalancer exposed</div></div>
+          <div class="kpi-card"><div class="kpi-lbl">Verified Patches Ready</div><div class="kpi-val" id="wr-k-ready" style="color:var(--emerald);">0</div><div class="kpi-sub">Sandbox build &amp; tests verified</div></div>
+          <div class="kpi-card"><div class="kpi-lbl">Unique Repos Impacted</div><div class="kpi-val" id="wr-k-repos">0</div><div class="kpi-sub">Eligible for Canary Fleet Campaign</div></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2 class="panel-title">Affected Applications, Packages &amp; APIs</h2><div class="panel-sub">Sorted Crown Jewels &amp; internet-facing assets first</div></div>
+            <span id="wr-count" class="panel-meta">READY</span>
+          </div>
+          <table>
+            <thead><tr><th>Application / Asset</th><th>Tier &amp; Exposure</th><th>FixUnit &amp; Severity</th><th>Patch Status</th><th>Owner</th><th style="text-align:right;">Inspect</th></tr></thead>
+            <tbody id="wr-tbody"><tr><td colspan="6" class="empty-row">Click a Quick Query chip or enter any CVE / package / app above to inspect fleet exposure.</td></tr></tbody>
+          </table>
         </div>
       </section>
 
-      <!-- VIEW 8: CROWN JEWELS REGISTRY -->
+      <!-- ==================== VIEW 3: CROWN JEWELS ==================== -->
       <section id="view-jewels" class="view-section">
-        <div class="panel-card" style="margin-bottom:1.15rem;">
-          <div class="panel-header">
-            <h2>Tag Business-Critical Crown Jewel Asset</h2>
-            <span class="panel-count">TIER-0 / TIER-1 AUTO-DRAFT GUARDRAIL</span>
-          </div>
-          <div style="padding:1rem 1.2rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.6rem;align-items:end;">
+        <div class="panel">
+          <div class="panel-head">
             <div>
-              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Asset Key (Repo URL / API / Cloud)</div>
-              <input id="cj-key" class="top-search" style="width:100%;" placeholder="https://github.com/org/payments-api" />
+              <h2 class="panel-title">Registered Crown Jewels &amp; Business-Critical Assets</h2>
+              <div class="panel-sub">Tier-0 and Tier-1 assets enforce mandatory Auto-Draft PR guardrails and tighter SLAs</div>
             </div>
-            <div>
-              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Display Name</div>
-              <input id="cj-name" class="top-search" style="width:100%;" placeholder="Payments Checkout API" />
-            </div>
-            <div>
-              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Business Tier</div>
-              <select id="cj-tier" class="top-search" style="width:100%;">
-                <option value="tier_0">Tier-0 Crown Jewel</option>
-                <option value="tier_1">Tier-1 Mission Critical</option>
-                <option value="tier_2">Tier-2 Internal</option>
-                <option value="tier_3">Tier-3 Dev / Sandbox</option>
-              </select>
-            </div>
-            <div>
-              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Attributes (comma-separated)</div>
-              <input id="cj-attrs" class="top-search" style="width:100%;" value="internet-facing, pci-dss, revenue-critical" />
-            </div>
-            <div>
-              <div class="muted-txt" style="margin-bottom:3px;font-weight:600;">Executive / Team Owner</div>
-              <input id="cj-owner" class="top-search" style="width:100%;" placeholder="vp-payments@company.com" />
-            </div>
-            <div style="display:flex;gap:0.45rem;align-items:center;">
-              <button class="btn btn-primary" type="button" onclick="saveCrownJewel()">+ Tag Crown Jewel</button>
-              <span id="cj-toast" class="muted-txt" style="font-weight:600;"></span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="cj-total-badge" class="panel-meta">0 TAGGED</span>
+              <button class="btn btn-primary" type="button" onclick="document.getElementById('cj-slide').classList.toggle('open')">+ Tag Asset</button>
             </div>
           </div>
-        </div>
-
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2>Registered Crown Jewels &amp; Business-Critical Assets</h2>
-            <span id="cj-total-badge" class="panel-count">0 TAGGED</span>
+          <div id="cj-slide" class="slide-panel">
+            <div class="form-grid">
+              <div><label class="field-lbl">Asset Key (Repo URL / API / Cloud)</label><input id="cj-key" class="field-in" placeholder="https://github.com/org/payments-api" /></div>
+              <div><label class="field-lbl">Display Name</label><input id="cj-name" class="field-in" placeholder="Payments Checkout API" /></div>
+              <div>
+                <label class="field-lbl">Business Tier</label>
+                <select id="cj-tier" class="field-in">
+                  <option value="tier_0">Tier-0 Crown Jewel</option>
+                  <option value="tier_1">Tier-1 Mission Critical</option>
+                  <option value="tier_2">Tier-2 Internal</option>
+                  <option value="tier_3">Tier-3 Dev / Sandbox</option>
+                </select>
+              </div>
+              <div><label class="field-lbl">Attributes (comma-separated)</label><input id="cj-attrs" class="field-in" value="internet-facing, pci-dss" /></div>
+              <div><label class="field-lbl">Owner / Team</label><input id="cj-owner" class="field-in" placeholder="platform-sec@company.com" /></div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button class="btn btn-accent" type="button" onclick="saveCrownJewel()">Save Tag</button>
+                <span id="cj-toast" style="font-size:12px;font-weight:600;"></span>
+              </div>
+            </div>
           </div>
           <table>
-            <thead>
-              <tr><th>Asset</th><th>Business Tier</th><th>Critical Attributes</th><th>Owner</th><th>Open Crit/High PRs</th><th>Posture</th><th style="text-align:right;">Action</th></tr>
-            </thead>
+            <thead><tr><th>Asset</th><th>Business Tier</th><th>Critical Attributes</th><th>Owner</th><th>Open Crit/High</th><th>Posture</th><th style="text-align:right;">Action</th></tr></thead>
             <tbody id="cj-tbody"><tr><td colspan="7" class="empty-row">Loading Crown Jewels...</td></tr></tbody>
           </table>
         </div>
       </section>
 
-      <!-- VIEW 9: INTERACTIVE DEPENDENCY & BLAST-RADIUS GRAPH EXPLORER -->
+      <!-- ==================== VIEW 4: PLATFORM OVERVIEW ==================== -->
+      <section id="view-overview" class="view-section">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-lbl">Blast Radius Guard</div>
+            <div class="kpi-val" style="color:var(--emerald);">{inspected_pct}% <span class="pill pill-emerald">Healthy</span></div>
+            <div class="kpi-sub">{inspected_prs}/{total_prs} PRs inspected &middot; {peer_conflicts_total} peer conflict(s) caught</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Auto-Draft Safety Gate</div>
+            <div class="kpi-val">{int(metrics.get('draft_prs', 0))} <span class="unit">draft PRs</span></div>
+            <div class="kpi-sub">Medium / High / Critical risk never auto-merged</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">PR Merge &amp; OpenVEX</div>
+            <div class="kpi-val">{merge_pct}% <span class="unit">merge rate</span></div>
+            <div class="kpi-sub">{int(metrics.get('merged_prs', 0))} merged &middot; {int(metrics.get('vex_suppressed_total', 0))} OpenVEX suppressed</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Pipeline Jobs &amp; SLA</div>
+            <div class="kpi-val" style="color:{'var(--rose)' if sla_breached_count else 'var(--emerald)'};">{sla_comp_pct:.1f}% <span class="unit">SLA</span></div>
+            <div class="kpi-sub">{int(metrics.get('jobs_total', 0))} job(s) &middot; cap {int(max_open_prs_per_repo)} open PRs/repo</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2 class="panel-title">8-Domain Remediation Coverage</h2><div class="panel-sub">Click any domain to filter tracked Pull Requests</div></div>
+            <span class="panel-meta">8 DOMAINS ACTIVE</span>
+          </div>
+          <table>
+            <thead><tr><th>Security Domain</th><th>Supported Scanners</th><th>Tracked PRs</th><th>High/Crit Blast</th><th>Status</th><th style="text-align:right;">Explore</th></tr></thead>
+            <tbody>{domain_table_rows}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: ISOMETRIC DEPENDENCY & BLAST-RADIUS GRAPH ==================== -->
       <section id="view-graph" class="view-section">
-        <div class="panel-card" style="margin-bottom:1rem;">
-          <div class="panel-header" style="flex-wrap:wrap;gap:0.6rem;">
-            <div>
-              <h2 id="graph-title">Organization Dependency &amp; Blast-Radius Graph</h2>
-              <div id="graph-sub" class="muted-txt">Interactive visual topology (100% air-gapped SVG) &mdash; click any node to trace dependencies &amp; breaking conflicts</div>
+        <div class="panel">
+          <div class="graph-toolbar">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div class="seg-group">
+                <button id="mode-fleet-btn" class="seg-btn active" type="button" onclick="setGraphMode('fleet')">Fleet Flow (Expand / Collapse)</button>
+                <button id="mode-pr-btn" class="seg-btn" type="button" onclick="setGraphMode('pr')">Focused Draft PR Flow</button>
+              </div>
+              <select id="pr-picker" class="field-in" style="width:290px;padding:5px 10px;font-size:12.5px;display:none;" onchange="selectPRGraph(this.value)"></select>
+              <button id="collapse-all-btn" class="btn" type="button" style="padding:5px 10px;font-size:12px;" onclick="collapseAllFleet()">Collapse All</button>
             </div>
-            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
-              <select id="graph-scope" class="top-search" style="width:260px;" onchange="loadSelectedGraph()">
-                <option value="__topology__">Org Fleet Topology (Domains &rarr; PRs &rarr; Crown Jewels)</option>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button class="btn" type="button" style="padding:5px 11px;font-size:12px;" onclick="openSelectedPRDrawer()">Open Full Impact Drawer &rarr;</button>
+              <div class="seg-group">
+                <button id="theme-light-btn" class="seg-btn active" type="button" onclick="setGraphTheme('light')">Light Isometric</button>
+                <button id="theme-dark-btn" class="seg-btn" type="button" onclick="setGraphTheme('dark')">Dark Factory</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="graph-shell">
+            <div id="graph-stage" class="graph-stage">
+              <svg id="iso-svg" width="900" height="535" viewBox="0 0 900 535" style="display:block;min-width:100%;"></svg>
+            </div>
+
+            <div class="inspector">
+              <div class="insp-tabs">
+                <button class="insp-tab active" type="button" data-it="diff" onclick="switchInspTab('diff')">Draft PR Diff</button>
+                <button class="insp-tab" type="button" data-it="impact" onclick="switchInspTab('impact')">Impact &amp; Co-Fixes</button>
+                <button class="insp-tab" type="button" data-it="mermaid" onclick="switchInspTab('mermaid')">Mermaid Evidence</button>
+              </div>
+              <div class="insp-body">
+                <div id="it-diff">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px;">
+                    <div>
+                      <div id="g-pr-title" style="font-weight:600;font-size:13.5px;color:var(--ink);">Select an asset or Draft PR</div>
+                      <div id="g-pr-sub" style="font-size:11.5px;color:var(--muted);"></div>
+                    </div>
+                    <span id="g-pr-badge" class="pill pill-amber">AUTO-DRAFT PR</span>
+                  </div>
+                  <div class="diff-card" style="margin-bottom:10px;">
+                    <div class="diff-hdr">
+                      <span id="g-file-name" class="mono">Proposed Patch Diff</span>
+                      <span style="color:#7ee787;">Verified Diff</span>
+                    </div>
+                    <pre id="g-diff-pre" class="diff-lines"></pre>
+                  </div>
+                  <div class="insp-box">
+                    <div class="insp-kicker">Draft PR Rationale &amp; Next Action</div>
+                    <div id="g-why-txt" style="font-size:12.5px;color:var(--ink-2);">Click any asset cube to expand or switch to Focused Draft PR Flow to inspect exact code diffs and dependency co-fixes.</div>
+                  </div>
+                </div>
+
+                <div id="it-impact" style="display:none;">
+                  <div class="insp-kicker">Breaking Conflicts &amp; Runtime Risks</div>
+                  <div id="g-conflicts-list" style="margin-bottom:10px;"></div>
+                  <div class="insp-kicker">Suggested Dependency Fixes &amp; Review Checklist</div>
+                  <div id="g-cofix-list"></div>
+                </div>
+
+                <div id="it-mermaid" style="display:none;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <span class="insp-kicker" style="margin:0;">PR-Ready Mermaid Evidence</span>
+                    <button id="copy-mmd-btn" class="btn-ghost" type="button" onclick="copyMermaid()">Copy Mermaid</button>
+                  </div>
+                  <pre id="insp-mermaid" class="mermaid-box"></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="legend-bar">
+            <strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);">Legend:</strong>
+            <span class="leg-item"><span class="leg-cube"></span>Asset / Service Node (3D Isometric)</span>
+            <span class="leg-item"><span class="leg-dot" style="background:#f97316;"></span>Review Gate / Breaking Conflict</span>
+            <span class="leg-item"><span class="leg-dot" style="background:#10b981;"></span>Sandbox Verified / Co-Fix Ready</span>
+            <span class="leg-item"><span class="leg-dot" style="background:#d97706;"></span>Crown Jewel (Tier-0 / Tier-1)</span>
+            <span class="leg-item"><span class="leg-dash"></span>Conflict Feedback / Breaking Path</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: PULL REQUESTS ==================== -->
+      <section id="view-prs" class="view-section">
+        <div class="panel">
+          <div class="panel-head">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="pr-search" class="field-in" style="width:240px;" placeholder="Filter FixUnit, repo, diff..." oninput="filterPRs()" />
+              <select id="f-domain" class="field-in" style="width:165px;" onchange="filterPRs()">
+                <option value="">All Domains</option>
+                <option value="package">Packages (SCA)</option>
+                <option value="container">Containers</option>
+                <option value="code">Code (SAST)</option>
+                <option value="iac">Infra-as-Code</option>
+                <option value="cloud">Cloud Posture</option>
+                <option value="api">API Security</option>
+                <option value="cicd">CI/CD Supply Chain</option>
+                <option value="secrets">Secrets</option>
               </select>
-              <button class="btn" type="button" onclick="zoomGraph(1.18)">Zoom +</button>
-              <button class="btn" type="button" onclick="zoomGraph(0.84)">Zoom &minus;</button>
-              <button class="btn" type="button" onclick="resetGraphZoom()">Reset</button>
-              <button class="btn btn-primary" type="button" onclick="copyGraphMermaid()">Copy Mermaid</button>
+              <select id="f-risk" class="field-in" style="width:145px;" onchange="filterPRs()">
+                <option value="">All Blast Risks</option>
+                <option value="critical">CRITICAL</option>
+                <option value="high">HIGH</option>
+                <option value="medium">MEDIUM</option>
+                <option value="low">LOW</option>
+              </select>
+            </div>
+            <span class="panel-meta">{total_prs} TRACKED</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Remediation &amp; FixUnit</th><th>Domain</th><th>Blast Risk</th><th>Sev</th><th>Outcome</th><th>PR</th><th style="text-align:right;">Actions</th></tr>
+            </thead>
+            <tbody id="pr-tbody">{pr_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 7: FLEET CAMPAIGNS ==================== -->
+      <section id="view-campaigns" class="view-section">
+        <div id="camp-toast" style="font-size:12.5px;font-weight:600;color:var(--accent);margin-bottom:10px;"></div>
+        {campaign_cards_html}
+      </section>
+
+      <!-- ==================== VIEW 8: SLA & WAIVERS ==================== -->
+      <section id="view-sla" class="view-section">
+        <div id="sla-toast" style="font-size:12.5px;font-weight:600;color:var(--accent);margin-bottom:10px;"></div>
+        {sla_waivers_html}
+      </section>
+
+      <!-- ==================== VIEW 9: JOBS & PIPELINES ==================== -->
+      <section id="view-jobs" class="view-section">
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2 class="panel-title">Remediation Pipeline Jobs</h2><div class="panel-sub">Queued via webhooks, CI workflows, or manual triggers</div></div>
+            <span class="panel-meta">{len(jobs)} TOTAL</span>
+          </div>
+          <table>
+            <thead><tr><th>Job ID</th><th>Repository</th><th>Trigger</th><th>Status</th><th>Findings</th><th>PRs Opened</th><th>Created</th></tr></thead>
+            <tbody>{job_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 10: ENTERPRISE CONNECTORS (NO-CODE UI) ==================== -->
+      <section id="view-connectors" class="view-section">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Enterprise Connectors &amp; Integrations</h2>
+              <div class="panel-sub">Configure scanners, SCM, SIEM/Data Lake sinks, ITSM/ChatOps, and local LLMs directly from the UI (secrets stay safely in env vars)</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="conn-count-badge" class="panel-meta">0 CONNECTED</span>
+              <button class="btn btn-primary" type="button" onclick="document.getElementById('conn-slide').classList.toggle('open')">+ Add Connector</button>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 290px;min-height:470px;">
-            <div style="background:#f8fafc;border-right:1px solid var(--border);overflow:auto;position:relative;">
-              <svg id="dep-graph-svg" width="960" height="470" style="display:block;min-width:100%;cursor:grab;"></svg>
-              <div style="position:absolute;bottom:10px;left:12px;display:flex;gap:0.55rem;flex-wrap:wrap;background:rgba(255,255,255,0.92);padding:5px 10px;border-radius:7px;border:1px solid var(--border);font-size:0.72rem;">
-                <span><strong style="color:#d97706;">&#9679;</strong> Crown Jewel</span>
-                <span><strong style="color:#dc2626;">&#9679;</strong> Critical CVE / Breaking Conflict</span>
-                <span><strong style="color:#2563eb;">&#9679;</strong> Service / Domain</span>
-                <span><strong style="color:#4f46e5;">&#9679;</strong> Impacted File</span>
-                <span><strong style="color:#dc2626;">&minus; &minus; &rarr;</strong> Breaking Dependency</span>
+
+          <div id="conn-slide" class="slide-panel">
+            <div class="form-grid">
+              <div>
+                <label class="field-lbl">Preset Provider</label>
+                <select id="cn-provider" class="field-in" onchange="applyConnectorPreset(this.value)">
+                  <option value="wiz">Wiz (Scanner / OCSF)</option>
+                  <option value="qualys">Qualys VMDR (Scanner)</option>
+                  <option value="tenable">Tenable.io / Tenable.sc</option>
+                  <option value="traceable">Traceable AI (API Security)</option>
+                  <option value="akamai">Akamai API Security</option>
+                  <option value="github">GitHub / GitHub Enterprise</option>
+                  <option value="gitlab">GitLab / Self-Hosted</option>
+                  <option value="splunk_hec">Splunk HEC (Event Sink)</option>
+                  <option value="datadog">Datadog Logs (Event Sink)</option>
+                  <option value="elastic">Elasticsearch / OpenSearch</option>
+                  <option value="servicenow">ServiceNow Table API (ITSM)</option>
+                  <option value="jira">Jira Cloud / Server (ITSM)</option>
+                  <option value="teams">Microsoft Teams (ChatOps)</option>
+                  <option value="slack">Slack Webhook (ChatOps)</option>
+                  <option value="pagerduty">PagerDuty Events v2</option>
+                  <option value="ollama">Local LLM (Ollama / vLLM)</option>
+                </select>
               </div>
-            </div>
-            <div id="graph-inspector" style="padding:1rem;background:#fff;overflow-y:auto;">
-              <div style="font-weight:700;color:var(--ink);margin-bottom:0.35rem;">Node Inspector</div>
-              <div class="muted-txt" style="margin-bottom:0.85rem;">Click any node on the canvas to inspect its risk tier, connected dependencies, and downstream blast radius.</div>
-              <div id="graph-node-detail"></div>
-              <div style="margin-top:1rem;">
-                <div style="font-size:0.74rem;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:4px;">PR-Ready Mermaid Diagram</div>
-                <pre id="graph-mermaid-pre" style="background:#0f172a;color:#e2e8f0;padding:0.65rem;border-radius:7px;font-size:0.7rem;overflow-x:auto;max-height:175px;margin:0;"></pre>
+              <div><label class="field-lbl">Display Name</label><input id="cn-name" class="field-in" value="Wiz Cloud &amp; AppSec" /></div>
+              <div>
+                <label class="field-lbl">Category</label>
+                <select id="cn-category" class="field-in">
+                  <option value="scanner">Scanner Ingestion</option>
+                  <option value="scm">SCM / Auto-PR</option>
+                  <option value="siem_sink">SIEM / Data Lake Sink</option>
+                  <option value="itsm_chatops">ITSM &amp; ChatOps</option>
+                  <option value="llm">Local / Private LLM</option>
+                </select>
+              </div>
+              <div><label class="field-lbl">Endpoint / Webhook URL</label><input id="cn-url" class="field-in" placeholder="https://api.us1.app.wiz.io/graphql" /></div>
+              <div><label class="field-lbl">Auth Secret Env Var Name</label><input id="cn-env" class="field-in" value="WIZ_API_TOKEN" /></div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button class="btn btn-accent" type="button" onclick="saveConnector()">Save Connector</button>
+                <span id="cn-toast" style="font-size:12px;font-weight:600;"></span>
               </div>
             </div>
           </div>
+
+          <div style="padding:14px 20px;border-bottom:1px solid var(--border);background:var(--surface-subtle);display:flex;gap:7px;flex-wrap:wrap;">
+            <span style="font-size:11.5px;font-weight:600;color:var(--muted);margin-right:4px;">Quick Add:</span>
+            <button class="q-chip" type="button" onclick="quickConnector('wiz')">+ Wiz</button>
+            <button class="q-chip" type="button" onclick="quickConnector('splunk_hec')">+ Splunk HEC</button>
+            <button class="q-chip" type="button" onclick="quickConnector('servicenow')">+ ServiceNow</button>
+            <button class="q-chip" type="button" onclick="quickConnector('teams')">+ MS Teams</button>
+            <button class="q-chip" type="button" onclick="quickConnector('pagerduty')">+ PagerDuty</button>
+            <button class="q-chip" type="button" onclick="quickConnector('ollama')">+ Local Ollama</button>
+          </div>
+
+          <table>
+            <thead><tr><th>Connector</th><th>Category</th><th>Endpoint</th><th>Secret Env Var</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
+            <tbody id="conn-tbody"><tr><td colspan="6" class="empty-row">Loading connectors...</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 11: VISUAL METRICS & PROMETHEUS ==================== -->
+      <section id="view-metrics" class="view-section">
+        {metrics_html}
+      </section>
+
+      <!-- ==================== VIEW 12: IN-APP OPERATOR DOCUMENTATION ==================== -->
+      <section id="view-docs" class="view-section">
+        {docs_html}
+      </section>
+
+      <!-- ==================== VIEW 13: POLICY & GUARDRAILS ==================== -->
+      <section id="view-guardrails" class="view-section">
+        <div class="two-col">
+          <div class="panel" style="padding:18px 20px;margin-bottom:0;"><h3 style="margin:0 0 6px;font-size:14.5px;">1. Auto-Draft High-Impact &amp; Crown Jewel Gate</h3><p style="margin:0;color:var(--muted);font-size:13px;">Default <code>auto_draft_min_risk: medium</code> plus mandatory Tier-0/Tier-1 Crown Jewel overrides ensure risky upgrades always open as Draft PRs and never merge blindly.</p></div>
+          <div class="panel" style="padding:18px 20px;margin-bottom:0;"><h3 style="margin:0 0 6px;font-size:14.5px;">2. Offline Dependency &amp; Runtime Impact</h3><p style="margin:0;color:var(--muted);font-size:13px;">Detects sibling peer conflicts (e.g., <code>requests &lt; 2.31</code> vs <code>urllib3 2.x</code>), code call-sites, shared Docker base images, and Backstage service consumers with zero external network calls.</p></div>
+          <div class="panel" style="padding:18px 20px;margin-bottom:0;"><h3 style="margin:0 0 6px;font-size:14.5px;">3. Anti-Cheat &amp; Secret Redaction</h3><p style="margin:0;color:var(--muted);font-size:13px;"><code>PatchPolicyGuard</code> blocks inline scanner suppressions (<code># nosec</code>, <code>nosemgrep</code>), deleted test assertions, and hardcoded credentials before any PR is opened.</p></div>
+          <div class="panel" style="padding:18px 20px;margin-bottom:0;"><h3 style="margin:0 0 6px;font-size:14.5px;">4. OIDC RBAC &amp; Immutable Audit Trail</h3><p style="margin:0;color:var(--muted);font-size:13px;">Enforces <code>viewer</code> / <code>operator</code> / <code>admin</code> roles via reverse-proxy SSO headers or Bearer tokens and persists every mutation to <code>GET /api/v1/audit</code>.</p></div>
         </div>
       </section>
     </div>
   </div>
+</div>
 
-  <!-- SLIDE-OVER BLAST RADIUS IMPACT DRAWER -->
-  <div id="impact-drawer" class="drawer-backdrop" onclick="if(event.target===this)closeImpact()">
-    <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">
-      <div class="drawer-head">
-        <div>
-          <div id="d-badges" style="margin-bottom:0.4rem;"></div>
-          <div id="d-title" class="drawer-title"></div>
-          <div id="d-sub" class="drawer-sub"></div>
-        </div>
-        <div style="display:flex;gap:0.45rem;align-items:center;flex-shrink:0;">
-          <button id="d-graph-btn" class="btn" type="button" onclick="openDrawerPRGraph()" style="white-space:nowrap;">View Graph &rarr;</button>
-          <a id="d-pr-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;white-space:nowrap;">Open PR &#8599;</a>
-          <button class="btn" type="button" onclick="closeImpact()" style="white-space:nowrap;">Close</button>
-        </div>
+<!-- FULL SLIDE-OVER BLAST RADIUS IMPACT & PROPOSED PATCH DIFF DRAWER -->
+<div id="impact-drawer" class="drawer-backdrop" onclick="if(event.target===this)closeImpact()">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">
+    <div class="drawer-head">
+      <div>
+        <div id="d-badges" style="margin-bottom:6px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+        <div id="d-title" style="font-size:16px;font-weight:700;color:var(--ink);"></div>
+        <div id="d-sub" style="font-size:12px;color:var(--muted);margin-top:2px;"></div>
       </div>
-      <div id="d-body"></div>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button class="btn" type="button" onclick="openDrawerPRGraph()">View Graph &rarr;</button>
+        <a id="d-pr-link" class="btn btn-accent" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open PR &#8599;</a>
+        <button class="btn btn-primary" type="button" onclick="closeImpact()">Close</button>
+      </div>
     </div>
+    <div id="d-body" class="drawer-body"></div>
   </div>
+</div>
 
-  <script id="pr-data" type="application/json">{prs_json}</script>
-  <script>
-    const PRS = JSON.parse(document.getElementById('pr-data').textContent || '[]');
-    let activeRiskFilter = '';
-    let activeSearch = '';
+<script id="pr-data" type="application/json">{prs_json}</script>
+<script>
+  const PRS = JSON.parse(document.getElementById('pr-data').textContent || '[]');
+  let EXEC_CACHE = null;
+  let LAST_WR_QUERY = '';
+  let CURRENT_DRAWER_FIX_ID = '';
 
-    const VIEW_META = {{
-      summary: ['Executive Summary', 'Evidence window: {esc(latest_ts)} · 8 security domains · Pre-PR Blast Radius active'],
-      ciso: ['CISO / CTO Executive Command Center', 'Crown Jewel posture, Toxic Combinations, Zero-Day War Room & Engineering Velocity ROI'],
-      jewels: ['Crown Jewels Registry', 'Tag business-critical apps, APIs, containers & cloud assets for priority SLA and Zero-Day triage'],
-      graph: ['Interactive Dependency & Blast-Radius Graph', 'Visual dependency topology, breaking peer conflicts, shared base images & Crown Jewel impact'],
-      prs: ['Pull Requests & Blast Radius Explorer', 'Click any PR to inspect dependency conflicts, code call-sites, runtime warnings, blind spots & merge checklist'],
-      jobs: ['Jobs & Remediation Pipelines', 'Asynchronous remediation runs queued via GitHub/GitLab webhooks, CI workflows, or API'],
-      campaigns: ['Fleet Remediation Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers, and org-wide CVE burn-down tracking'],
-      sla: ['SLA Compliance & Time-Bound Waivers', 'Policy-driven remediation deadlines (KEV 3d · Crit 7d · High 30d · Med 90d) and auditable expiring waivers'],
-      guardrails: ['Safety Guardrails & Policy', 'Defense-in-depth controls enforced prior to opening any automated remediation pull request'],
-    }};
+  const VIEW_META = {{
+    exec: ['C-Level Exec View', 'Crown Jewel risk posture, engineering velocity, bottleneck split & waiver debt'],
+    warroom: ['War Room', 'Search any CVE, package, app, API, cloud rule, or zero-day across your fleet'],
+    jewels: ['Crown Jewels', 'Business-critical asset registry with mandatory Tier-0/Tier-1 Auto-Draft guardrails'],
+    overview: ['Platform Overview', 'Consolidated 8-domain remediation coverage, blast-radius guard & closed-loop telemetry'],
+    graph: ['Dependency & Blast-Radius Graph', 'Factory-style isometric architectural flow with expand/collapse and live Draft PR diff evidence'],
+    prs: ['Pull Requests', 'Verified remediation PRs with full Blast Radius Impact Drawer and Focused Isometric Graph'],
+    campaigns: ['Fleet Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers & CVE burn-down'],
+    sla: ['SLA & Waivers', 'Policy-driven remediation deadlines and auditable expiring risk-acceptance waivers'],
+    jobs: ['Jobs & Pipelines', 'Asynchronous remediation jobs queued via webhooks, CI pipelines, or manual triggers'],
+    connectors: ['Connectors & Integrations', 'Zero-code UI configuration for Scanners, SCM, SIEM/Data Lake Sinks, ITSM/ChatOps & Local LLMs'],
+    metrics: ['Metrics & Prometheus', 'Live control-plane telemetry, Prometheus scrape setup, Grafana PromQL & external SIEM guides'],
+    docs: ['Operator Documentation', 'Section-by-section guide to operating OpenRemedy (CLI, UI, War Room, Graph, Connectors)'],
+    guardrails: ['Policy & Guardrails', 'Defense-in-depth safety controls enforced prior to opening any automated pull request'],
+  }};
 
-    async function revokeWaiver(waiverId) {{
-      const toast = document.getElementById('sla-toast');
-      if (toast) toast.textContent = 'Revoking waiver ' + waiverId + '...';
-      try {{
-        const res = await fetch('/api/v1/waivers/' + encodeURIComponent(waiverId) + '/revoke', {{ method: 'POST' }});
-        if (!res.ok) {{
-          const data = await res.json();
-          if (toast) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Failed: ' + (data.detail || res.status); }}
-          return;
-        }}
-        if (toast) {{ toast.style.color = '#15803d'; toast.textContent = 'Waiver ' + waiverId + ' revoked. Refreshing...'; }}
-        setTimeout(() => location.reload(), 600);
-      }} catch (err) {{
-        if (toast) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Network error: ' + String(err); }}
-      }}
-    }}
+  function escHtml(s) {{
+    return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }}
 
-    async function campaignAction(campId, action) {{
-      const toast = document.getElementById('camp-toast');
-      if (toast) toast.textContent = 'Executing ' + action + ' on ' + campId + '...';
-      try {{
-        const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/' + action, {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{}}),
-        }});
-        const data = await res.json();
-        if (!res.ok) {{
-          if (toast) {{
-            toast.style.color = '#b91c1c';
-            toast.textContent = 'Blocked (' + res.status + '): ' + (data.detail || 'Action rejected');
-          }}
-          return;
-        }}
-        if (toast) {{
-          toast.style.color = '#15803d';
-          toast.textContent = 'Success: ' + action + ' applied to ' + campId + '. Refreshing...';
-        }}
-        setTimeout(() => location.reload(), 650);
-      }} catch (err) {{
-        if (toast) {{
-          toast.style.color = '#b91c1c';
-          toast.textContent = 'Network error: ' + String(err);
-        }}
-      }}
-    }}
+  function setActiveNav(key) {{
+    document.querySelectorAll('.nav-item[data-nav]').forEach((el) => el.classList.toggle('active', el.dataset.nav === key));
+  }}
 
-    function setActiveNav(navKey) {{
-      document.querySelectorAll('.nav-item[data-nav]').forEach((el) => {{
-        el.classList.toggle('active', el.dataset.nav === navKey);
-      }});
-    }}
+  function showView(viewName, navOverride) {{
+    document.querySelectorAll('.view-section').forEach((s) => s.classList.toggle('active', s.id === 'view-' + viewName));
+    setActiveNav(navOverride || viewName);
+    const meta = VIEW_META[viewName] || VIEW_META.exec;
+    document.getElementById('page-title').textContent = meta[0];
+    document.getElementById('page-sub').textContent = meta[1];
+    if (viewName === 'exec') loadExecutiveView();
+    if (viewName === 'jewels') loadCrownJewels();
+    if (viewName === 'graph') initGraphExplorer();
+    if (viewName === 'connectors') loadConnectors();
+  }}
 
-    function showView(viewName, navOverride) {{
-      document.querySelectorAll('.view-section').forEach((s) => s.classList.toggle('active', s.id === 'view-' + viewName));
-      setActiveNav(navOverride || viewName);
-      const meta = VIEW_META[viewName] || VIEW_META.summary;
-      document.getElementById('page-title').textContent = meta[0];
-      document.getElementById('page-sub').textContent = meta[1];
-      if (viewName === 'ciso') loadExecutiveCommand();
-      if (viewName === 'jewels') loadCrownJewels();
-      if (viewName === 'graph') initGraphExplorer();
-    }}
+  function showPRsFiltered(domain, risk) {{
+    const navKey = domain ? 'dom-' + domain : 'prs';
+    showView('prs', navKey);
+    document.getElementById('f-domain').value = domain || '';
+    document.getElementById('f-risk').value = risk || '';
+    filterPRs();
+  }}
 
-    // --- CISO / CTO Executive Command Center & Zero-Day War Room ---
-    let LAST_ZD_QUERY = '';
-    function escHtml(s) {{
-      return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    }}
+  function filterPRs() {{
+    const dom = document.getElementById('f-domain').value;
+    const risk = document.getElementById('f-risk').value;
+    const q = (document.getElementById('pr-search').value || '').toLowerCase();
+    document.querySelectorAll('#pr-tbody tr.pr-row').forEach((tr) => {{
+      const ok = (!dom || tr.dataset.domain === dom) && (!risk || tr.dataset.risk === risk) && (!q || tr.dataset.search.includes(q));
+      tr.style.display = ok ? '' : 'none';
+    }});
+  }}
 
-    async function loadExecutiveCommand() {{
-      try {{
-        const res = await fetch('/api/v1/executive/summary');
-        if (!res.ok) return;
-        const data = await res.json();
-        const cj = data.crown_jewel_posture || {{}};
-        const tox = data.toxic_combinations || {{}};
-        const cto = data.cto_velocity || {{}};
-        const debt = data.risk_acceptance_ledger || {{}};
+  function toggleEnqueue() {{ document.getElementById('enqueue-box').classList.toggle('open'); }}
 
-        const navBadge = document.getElementById('nav-cj-badge');
-        if (navBadge && cj.total_registered != null) navBadge.textContent = String(cj.total_registered);
+  async function submitJob() {{
+    const repo = (document.getElementById('eq-repo').value || '').trim();
+    const source = (document.getElementById('eq-source').value || 'ui:manual').trim();
+    const st = document.getElementById('eq-status');
+    if (!repo) {{ st.textContent = 'Repository URL required'; return; }}
+    st.textContent = 'Queuing...';
+    const res = await fetch('/api/v1/jobs', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ repo_url: repo, source }}),
+    }});
+    const d = await res.json();
+    if (res.ok) {{ st.style.color = '#047857'; st.textContent = 'Queued ' + d.id; setTimeout(() => location.reload(), 650); }}
+    else {{ st.style.color = '#be123c'; st.textContent = d.detail || ('HTTP ' + res.status); }}
+  }}
 
-        document.getElementById('ciso-kpis').innerHTML = `
-          <div class="m-card" onclick="showView('jewels')">
-            <div class="m-label">Crown Jewel Posture</div>
-            <div class="m-val ${{cj.crown_jewels_exposed > 0 ? 'warn' : 'good'}}">${{cj.posture_score_pct ?? 100}}%</div>
-            <div class="m-sub">${{cj.crown_jewels_exposed || 0}} exposed &middot; ${{cj.tier_0_count || 0}} Tier-0 &middot; ${{cj.tier_1_count || 0}} Tier-1</div>
-          </div>
-          <div class="m-card">
-            <div class="m-label">Toxic Combinations</div>
-            <div class="m-val ${{tox.count > 0 ? 'crit' : 'good'}}">${{tox.count || 0}}</div>
-            <div class="m-sub">Crown Jewel + Exposed + Exploitable + Fix Ready</div>
-          </div>
-          <div class="m-card">
-            <div class="m-label">CTO Velocity (Eng Saved)</div>
-            <div class="m-val blue">${{cto.estimated_eng_hours_saved || 0}}h</div>
-            <div class="m-sub">${{cto.pr_merge_rate_pct || 0}}% merge &middot; ${{cto.pr_reject_revert_rate_pct || 0}}% reject/revert</div>
-          </div>
-          <div class="m-card">
-            <div class="m-label">MTTVP vs. MTTM Split</div>
-            <div class="m-val" style="font-size:1.35rem;">${{cto.mttvp_minutes_avg || 0}}m <span class="muted-txt" style="font-size:0.85rem;">vs</span> ${{cto.mttm_hours_avg || 0}}h</div>
-            <div class="m-sub">Auto-PR speed vs. human review merge time</div>
-          </div>
-        `;
-
-        document.getElementById('ciso-tox-count').textContent = (tox.count || 0) + ' ACTIVE';
-        const toxItems = tox.items || [];
-        document.getElementById('ciso-tox-tbody').innerHTML = toxItems.length ? toxItems.map((t) => `
-          <tr>
-            <td><strong>${{escHtml(t.asset_name)}}</strong><br><span class="muted-txt">${{escHtml(t.tier_label)}}</span></td>
-            <td><span class="tag risk-${{escHtml(t.severity)}}">${{escHtml(String(t.severity).toUpperCase())}}</span></td>
-            <td><span class="tag risk-${{escHtml(t.risk_level)}}">${{escHtml(String(t.risk_level).toUpperCase())}}</span>${{t.draft ? " <span class='tag draft'>DRAFT</span>" : ''}}</td>
-            <td><strong style="color:#b91c1c;">${{t.toxicity_score}}</strong>/100</td>
-            <td>${{(t.factors || []).map((f) => `<span class="tag ${{f.includes('CROWN') || f.includes('KEV') ? 'risk-critical' : f.includes('INTERNET') ? 'risk-high' : 'healthy'}}" style="margin:1px 2px;">${{escHtml(f)}}</span>`).join('')}}</td>
-            <td>${{escHtml(t.owner)}}</td>
-            <td style="text-align:right;"><button class="link-btn" type="button" onclick="openPRGraph('${{escHtml(t.fix_unit_id)}}')">Graph &rarr;</button></td>
-          </tr>
-        `).join('') : '<tr><td colspan="7" class="empty-row">No active Toxic Combinations on Crown Jewels.</td></tr>';
-
-        const bnecks = cto.team_bottlenecks || [];
-        document.getElementById('ciso-velocity-box').innerHTML = `
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-bottom:0.85rem;">
-            <div style="padding:0.7rem;border-radius:8px;background:#eff6ff;border:1px solid #bfdbfe;">
-              <div class="muted-txt" style="font-weight:700;">SECURITY AUTOMATION (MTTVP)</div>
-              <div style="font-size:1.35rem;font-weight:800;color:#1d4ed8;">${{cto.mttvp_minutes_avg || 0}} min</div>
-              <div class="muted-txt">Verified sandbox patch opened</div>
-            </div>
-            <div style="padding:0.7rem;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa;">
-              <div class="muted-txt" style="font-weight:700;">ENGINEERING REVIEW (MTTM)</div>
-              <div style="font-size:1.35rem;font-weight:800;color:#c2410c;">${{cto.mttm_hours_avg || 0}} hrs</div>
-              <div class="muted-txt">${{cto.open_prs_waiting_review || 0}} open PR(s) awaiting review</div>
-            </div>
-          </div>
-          <div style="font-size:0.76rem;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:0.4rem;">Review Wait Bottlenecks by Owner</div>
-          ${{bnecks.length ? bnecks.map((b) => `
-            <div style="display:flex;justify-content:space-between;font-size:0.8rem;padding:0.32rem 0;border-bottom:1px solid var(--border);">
-              <span><strong>${{escHtml(b.owner)}}</strong> (${{b.open_prs}} open PRs)</span>
-              <span class="mono" style="color:#c2410c;">avg ${{b.avg_wait_hours}}h</span>
-            </div>
-          `).join('') : '<div class="muted-txt">No open PR review backlog.</div>'}}
-        `;
-
-        document.getElementById('ciso-debt-count').textContent = (debt.active_waivers || 0) + ' ACTIVE';
-        const dEntries = debt.entries || [];
-        document.getElementById('ciso-debt-tbody').innerHTML = dEntries.length ? dEntries.map((w) => `
-          <tr>
-            <td><span class="mono code-chip">${{escHtml(w.id)}}</span></td>
-            <td class="mono">${{escHtml(w.cve_or_rule_id)}}</td>
-            <td>${{escHtml(w.repo_url)}} ${{w.is_crown_jewel ? "<span class='tag risk-critical'>CROWN JEWEL</span>" : ''}}</td>
-            <td>${{escHtml(w.approved_by)}}</td>
-            <td class="mono" style="color:${{w.expiring_soon || w.expired ? '#b91c1c' : '#475569'}};">${{w.days_left}}d</td>
-          </tr>
-        `).join('') : '<tr><td colspan="5" class="empty-row">Zero active risk-acceptance waivers.</td></tr>';
-      }} catch (err) {{
-        console.error(err);
-      }}
-    }}
-
-    async function runZeroDaySearch() {{
-      const q = (document.getElementById('zd-input').value || '').trim();
-      if (!q) return;
-      LAST_ZD_QUERY = q;
-      const st = document.getElementById('zd-status');
-      const box = document.getElementById('zd-results');
-      const lbtn = document.getElementById('zd-launch-btn');
-      st.textContent = 'Scanning Crown Jewels & fleet PRs...';
-      try {{
-        const res = await fetch('/api/v1/executive/zero-day?q=' + encodeURIComponent(q));
-        const d = await res.json();
-        st.textContent = d.crown_jewels_affected + ' Crown Jewel(s) · ' + d.internet_facing_affected + ' internet-facing · ' + d.verified_prs_ready + ' verified fix(es) ready';
-        lbtn.style.display = d.suggested_campaign ? 'inline-flex' : 'none';
-        if (!d.items || !d.items.length) {{
-          box.innerHTML = '<div style="color:#15803d;font-weight:600;">No exposed assets or Crown Jewels matched "' + escHtml(q) + '".</div>';
-          return;
-        }}
-        box.innerHTML = `<table><thead><tr><th>Asset</th><th>Tier</th><th>Internet</th><th>FixUnit</th><th>Severity</th><th>Owner</th><th>Status</th></tr></thead><tbody>` +
-          d.items.map((it) => `<tr>
-            <td><strong>${{escHtml(it.asset_name)}}</strong></td>
-            <td><span class="tag ${{it.is_crown_jewel ? 'risk-critical' : 'muted'}}">${{escHtml(it.tier_label)}}</span></td>
-            <td>${{it.internet_facing ? '<span class="tag risk-high">EXPOSED</span>' : '<span class="muted-txt">internal</span>'}}</td>
-            <td><span class="mono code-chip">${{escHtml(it.fix_unit_id)}}</span></td>
-            <td><span class="tag risk-${{escHtml(it.severity)}}">${{escHtml(String(it.severity).toUpperCase())}}</span></td>
-            <td>${{escHtml(it.owner)}}</td>
-            <td>${{it.verified_patch_ready ? '<span class="tag healthy">PATCH READY</span>' : '<span class="tag draft">PENDING</span>'}}</td>
-          </tr>`).join('') + '</tbody></table>';
-      }} catch (err) {{
-        st.textContent = 'Error: ' + String(err);
-      }}
-    }}
-
-    async function launchZeroDayCampaign() {{
-      if (!LAST_ZD_QUERY) return;
-      const st = document.getElementById('zd-status');
-      st.textContent = 'Creating Canary Fleet Campaign...';
-      const res = await fetch('/api/v1/executive/zero-day/launch-campaign', {{
-        method: 'POST',
-        headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify({{ query: LAST_ZD_QUERY }}),
-      }});
-      const data = await res.json();
-      if (res.ok) {{
-        st.style.color = '#15803d';
-        st.textContent = 'Launched Canary Campaign ' + data.id + ' (' + data.name + '). Opening Campaigns...';
-        setTimeout(() => location.reload(), 700);
-      }} else {{
-        st.style.color = '#b91c1c';
-        st.textContent = 'Failed: ' + (data.detail || res.status);
-      }}
-    }}
-
-    // --- Crown Jewels Registry ---
-    async function loadCrownJewels() {{
+  // --- C-LEVEL EXEC VIEW ---
+  async function loadExecutiveView() {{
+    try {{
       const res = await fetch('/api/v1/executive/summary');
       if (!res.ok) return;
       const data = await res.json();
-      const assets = (data.crown_jewel_posture && data.crown_jewel_posture.assets) || [];
-      document.getElementById('cj-total-badge').textContent = assets.length + ' TAGGED';
-      const navBadge = document.getElementById('nav-cj-badge');
-      if (navBadge) navBadge.textContent = String(assets.length);
-      document.getElementById('cj-tbody').innerHTML = assets.length ? assets.map((a) => `
-        <tr>
-          <td><strong>${{escHtml(a.name)}}</strong><br><span class="mono muted-txt">${{escHtml(a.asset_key)}}</span></td>
-          <td><span class="tag ${{a.tier === 'tier_0' ? 'risk-critical' : a.tier === 'tier_1' ? 'risk-high' : 'muted'}}">${{escHtml(a.tier_label)}}</span></td>
-          <td>${{(a.attributes || []).map((at) => `<span class="tag draft" style="margin:1px 2px;">${{escHtml(at)}}</span>`).join('') || '—'}}</td>
-          <td>${{escHtml(a.owner)}}</td>
-          <td class="mono">${{a.critical_high_open}} open (${{a.merged_prs}} merged)</td>
-          <td><span class="tag ${{a.status === 'at_risk' ? 'risk-critical' : 'healthy'}}">${{a.status === 'at_risk' ? 'AT RISK' : 'PROTECTED'}}</span></td>
-          <td style="text-align:right;"><button class="link-btn" type="button" onclick="deleteCrownJewel('${{escHtml(a.id)}}')">Remove</button></td>
-        </tr>
-      `).join('') : '<tr><td colspan="7" class="empty-row">No Crown Jewels tagged yet. Use the form above or <code>openremedy crown-jewel add</code>.</td></tr>';
-    }}
+      EXEC_CACHE = data;
+      const cj = data.crown_jewel_posture || {{}};
+      const tox = data.toxic_combinations || {{}};
+      const cto = data.cto_velocity || {{}};
+      const debt = data.risk_acceptance_ledger || {{}};
 
-    async function saveCrownJewel() {{
-      const toast = document.getElementById('cj-toast');
-      const key = (document.getElementById('cj-key').value || '').trim();
-      const name = (document.getElementById('cj-name').value || '').trim() || key;
-      const tier = document.getElementById('cj-tier').value;
-      const attrs = (document.getElementById('cj-attrs').value || '').split(',').map((s) => s.trim()).filter(Boolean);
-      const owner = (document.getElementById('cj-owner').value || '').trim();
-      if (!key) {{ toast.style.color = '#b91c1c'; toast.textContent = 'Asset Key required'; return; }}
-      const res = await fetch('/api/v1/crown-jewels', {{
-        method: 'POST',
-        headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify({{ asset_key: key, name, tier, attributes: attrs, owner }}),
-      }});
-      if (res.ok) {{
-        toast.style.color = '#15803d';
-        toast.textContent = 'Tagged!';
-        document.getElementById('cj-key').value = '';
-        document.getElementById('cj-name').value = '';
-        loadCrownJewels();
-      }} else {{
-        const d = await res.json();
-        toast.style.color = '#b91c1c';
-        toast.textContent = d.detail || 'Error';
-      }}
-    }}
+      const navCj = document.getElementById('nav-cj-badge');
+      if (navCj && cj.total_registered != null) navCj.textContent = String(cj.total_registered);
 
-    async function deleteCrownJewel(id) {{
-      const res = await fetch('/api/v1/crown-jewels/' + encodeURIComponent(id), {{ method: 'DELETE' }});
-      if (res.ok) loadCrownJewels();
-    }}
-
-    // --- Interactive Air-Gapped SVG Dependency & Blast-Radius Graph Explorer ---
-    let GRAPH_ZOOM = 1.0;
-    let CURRENT_GRAPH = null;
-
-    function initGraphExplorer() {{
-      const sel = document.getElementById('graph-scope');
-      if (sel && sel.options.length === 1) {{
-        PRS.forEach((p) => {{
-          const opt = document.createElement('option');
-          opt.value = p.fix_unit_id;
-          opt.textContent = 'PR Blast Radius: ' + p.fix_unit_id + ' (' + String(p.risk_level || 'low').toUpperCase() + ')';
-          sel.appendChild(opt);
-        }});
-      }}
-      loadSelectedGraph();
-    }}
-
-    function openPRGraph(fixUnitId) {{
-      showView('graph');
-      const sel = document.getElementById('graph-scope');
-      if (sel) {{
-        initGraphExplorer();
-        sel.value = fixUnitId;
-        loadSelectedGraph();
-      }}
-    }}
-
-    async function loadSelectedGraph() {{
-      const sel = document.getElementById('graph-scope');
-      const scope = sel ? sel.value : '__topology__';
-      const url = scope === '__topology__' ? '/api/v1/graph/topology' : '/api/v1/prs/' + encodeURIComponent(scope) + '/graph';
-      const res = await fetch(url);
-      if (!res.ok) return;
-      CURRENT_GRAPH = await res.json();
-      document.getElementById('graph-title').textContent = CURRENT_GRAPH.title || 'Dependency Graph';
-      document.getElementById('graph-sub').textContent =
-        (CURRENT_GRAPH.node_count || 0) + ' nodes · ' + (CURRENT_GRAPH.edge_count || 0) + ' edges · ' +
-        (CURRENT_GRAPH.breaking_edges || 0) + ' breaking conflict edge(s)';
-      document.getElementById('graph-mermaid-pre').textContent = CURRENT_GRAPH.mermaid || '';
-      renderSvgGraph(CURRENT_GRAPH);
-    }}
-
-    function zoomGraph(factor) {{
-      GRAPH_ZOOM = Math.max(0.55, Math.min(2.2, GRAPH_ZOOM * factor));
-      if (CURRENT_GRAPH) renderSvgGraph(CURRENT_GRAPH);
-    }}
-
-    function resetGraphZoom() {{
-      GRAPH_ZOOM = 1.0;
-      if (CURRENT_GRAPH) renderSvgGraph(CURRENT_GRAPH);
-    }}
-
-    function copyGraphMermaid() {{
-      const txt = (CURRENT_GRAPH && CURRENT_GRAPH.mermaid) || '';
-      if (navigator.clipboard && txt) navigator.clipboard.writeText(txt);
-    }}
-
-    function renderSvgGraph(g) {{
-      const svg = document.getElementById('dep-graph-svg');
-      if (!svg) return;
-      const nodes = g.nodes || [];
-      const edges = g.edges || [];
-      if (!nodes.length) {{
-        svg.innerHTML = '<text x="40" y="60" fill="#64748b" font-size="14">No dependency nodes available yet.</text>';
-        return;
-      }}
-      // Assign left-to-right column layers by semantic node kind
-      const colOf = (k) => ({{ base_image: 0, cve: 1, package: 1, transitive: 2, service: 2, crown_jewel: 2, file: 3, conflict: 3 }}[k] ?? 2);
-      const buckets = {{ 0: [], 1: [], 2: [], 3: [] }};
-      nodes.forEach((n) => buckets[colOf(n.kind)].push(n));
-      const pos = {{}};
-      const colX = [110, 340, 600, 845];
-      let maxH = 470;
-      Object.keys(buckets).forEach((c) => {{
-        const list = buckets[c];
-        const gap = Math.max(66, Math.min(92, 420 / Math.max(list.length, 1)));
-        const startY = 48;
-        list.forEach((n, idx) => {{
-          const y = startY + idx * gap;
-          pos[n.id] = {{ x: colX[Number(c)], y }};
-          if (y + 70 > maxH) maxH = y + 70;
-        }});
-      }});
-      const w = Math.round(1040 * GRAPH_ZOOM);
-      const h = Math.round(maxH * GRAPH_ZOOM);
-      svg.setAttribute('width', String(w));
-      svg.setAttribute('height', String(h));
-      svg.setAttribute('viewBox', '0 0 1040 ' + maxH);
-
-      const styleFor = (n) => {{
-        if (n.kind === 'crown_jewel') return {{ fill: '#fef3c7', stroke: '#d97706', text: '#78350f' }};
-        if (n.kind === 'conflict' || n.risk === 'critical') return {{ fill: '#fee2e2', stroke: '#dc2626', text: '#7f1d1d' }};
-        if (n.kind === 'file') return {{ fill: '#e0e7ff', stroke: '#4f46e5', text: '#1e1b4b' }};
-        if (n.kind === 'base_image' || n.kind === 'service') return {{ fill: '#dbeafe', stroke: '#2563eb', text: '#1e3a8a' }};
-        return {{ fill: '#dcfce7', stroke: '#16a34a', text: '#14532d' }};
-      }};
-
-      let html = `<defs>
-        <marker id="arr-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
-        <marker id="arr-brk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
-      </defs>`;
-
-      edges.forEach((e) => {{
-        const a = pos[e.source];
-        const b = pos[e.target];
-        if (!a || !b) return;
-        const x1 = a.x + 88;
-        const y1 = a.y;
-        const x2 = b.x - 88;
-        const y2 = b.y;
-        const mx = (x1 + x2) / 2;
-        const color = e.breaking ? '#dc2626' : '#94a3b8';
-        const dash = e.breaking ? 'stroke-dasharray="6 4"' : '';
-        const marker = e.breaking ? 'url(#arr-brk)' : 'url(#arr-ok)';
-        html += `<path d="M ${{x1}} ${{y1}} C ${{mx}} ${{y1}}, ${{mx}} ${{y2}}, ${{x2}} ${{y2}}" fill="none" stroke="${{color}}" stroke-width="${{e.breaking ? 2.2 : 1.5}}" ${{dash}} marker-end="${{marker}}" />`;
-        if (e.label) {{
-          html += `<text x="${{mx}}" y="${{(y1 + y2) / 2 - 5}}" text-anchor="middle" font-size="9.5" font-weight="600" fill="${{e.breaking ? '#b91c1c' : '#64748b'}}">${{escHtml(e.label)}}</text>`;
-        }}
-      }});
-
-      nodes.forEach((n, idx) => {{
-        const p = pos[n.id];
-        if (!p) return;
-        const st = styleFor(n);
-        const lbl = n.label.length > 25 ? n.label.slice(0, 24) + '…' : n.label;
-        html += `<g style="cursor:pointer;" onclick="inspectGraphNode(${{idx}})">
-          <rect x="${{p.x - 88}}" y="${{p.y - 22}}" width="176" height="44" rx="9" fill="${{st.fill}}" stroke="${{st.stroke}}" stroke-width="${{n.kind === 'crown_jewel' ? 2.4 : 1.6}}" />
-          <text x="${{p.x}}" y="${{p.y - 3}}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${{st.text}}">${{escHtml(lbl)}}</text>
-          <text x="${{p.x}}" y="${{p.y + 12}}" text-anchor="middle" font-size="8.8" fill="#475569">${{escHtml(n.kind.toUpperCase() + ' · ' + n.risk.toUpperCase())}}</text>
-        </g>`;
-      }});
-      svg.innerHTML = html;
-    }}
-
-    function inspectGraphNode(idx) {{
-      if (!CURRENT_GRAPH) return;
-      const n = (CURRENT_GRAPH.nodes || [])[idx];
-      if (!n) return;
-      const relEdges = (CURRENT_GRAPH.edges || []).filter((e) => e.source === n.id || e.target === n.id);
-      document.getElementById('graph-node-detail').innerHTML = `
-        <div style="padding:0.75rem;border:1px solid var(--border);border-radius:8px;background:#f8fafc;">
-          <div style="font-weight:700;color:var(--ink);margin-bottom:4px;">${{escHtml(n.label)}}</div>
-          <div style="margin-bottom:6px;"><span class="tag muted">${{escHtml(n.kind.toUpperCase())}}</span> <span class="tag risk-${{escHtml(n.risk)}}">${{escHtml(n.risk.toUpperCase())}}</span></div>
-          <div style="font-size:0.76rem;color:var(--muted);margin-bottom:6px;">Connected edges: <strong>${{relEdges.length}}</strong></div>
-          ${{relEdges.map((e) => `<div style="font-size:0.74rem;padding:2px 0;color:${{e.breaking ? '#b91c1c' : '#334155'}};">${{e.source === n.id ? '&rarr; ' + escHtml(e.target) : '&larr; ' + escHtml(e.source)}} (<em>${{escHtml(e.label || e.relation)}}</em>)</div>`).join('')}}
+      document.getElementById('ciso-kpis').innerHTML = `
+        <div class="kpi-card clickable" onclick="showView('jewels')">
+          <div class="kpi-lbl">Crown Jewel Posture</div>
+          <div class="kpi-val">${{cj.posture_score_pct ?? 100}}% <span class="pill ${{cj.crown_jewels_exposed > 0 ? 'pill-amber' : 'pill-emerald'}}">${{cj.crown_jewels_exposed || 0}} exposed</span></div>
+          <div class="kpi-sub">${{cj.tier_0_count || 0}} Tier-0 &middot; ${{cj.tier_1_count || 0}} Tier-1 business-critical assets</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Engineering Velocity (ROI)</div>
+          <div class="kpi-val">${{cto.estimated_eng_hours_saved || 0}} <span class="unit">hrs saved</span></div>
+          <div class="kpi-sub">${{cto.pr_merge_rate_pct || 0}}% PR merge rate &middot; ${{cto.pr_reject_revert_rate_pct || 0}}% reject/revert</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Automation vs. Review (MTTVP / MTTM)</div>
+          <div class="kpi-val">${{cto.mttvp_minutes_avg || 0}}m <span class="unit">vs</span> ${{cto.mttm_hours_avg || 0}}h</div>
+          <div class="kpi-sub">Auto-PR speed vs. human merge wait time</div>
+        </div>
+        <div class="kpi-card clickable" onclick="showView('sla')">
+          <div class="kpi-lbl">Risk-Acceptance &amp; SLA Debt</div>
+          <div class="kpi-val">${{debt.sla_compliance_pct ?? 100}}% <span class="pill ${{debt.sla_breached > 0 ? 'pill-rose' : 'pill-emerald'}}">${{debt.sla_breached > 0 ? debt.sla_breached + ' breached' : 'On SLA'}}</span></div>
+          <div class="kpi-sub">${{debt.active_waivers || 0}} active waivers &middot; ${{debt.expiring_within_14d || 0}} expiring &le;14d</div>
         </div>
       `;
-    }}
 
-    function showPRsFiltered(domain, risk) {{
-      const navKey = risk === 'critical' ? 'dom-critical' : (domain ? 'dom-' + domain : 'prs');
-      showView('prs', navKey);
-      document.getElementById('f-domain').value = domain || '';
-      setRiskChip(risk || '');
-    }}
+      const bnecks = cto.team_bottlenecks || [];
+      const maxWait = Math.max(1, ...bnecks.map((b) => Number(b.avg_wait_hours || 0)));
+      document.getElementById('ciso-velocity-box').innerHTML = bnecks.length
+        ? `<div style="display:flex;flex-direction:column;gap:12px;">` + bnecks.slice(0, 5).map((b) => {{
+            const pct = Math.max(10, Math.min(100, Math.round((Number(b.avg_wait_hours || 0) / maxWait) * 100)));
+            const clr = b.avg_wait_hours > 24 ? '#d97706' : '#2563eb';
+            return `<div>
+              <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px;">
+                <span style="font-weight:600;color:var(--ink);">${{escHtml(b.owner)}} <span style="font-weight:400;color:var(--muted);">(${{b.open_prs}} open PRs)</span></span>
+                <span class="mono" style="font-weight:600;color:${{clr}};">${{b.avg_wait_hours}}h avg</span>
+              </div>
+              <div class="meter-track" style="width:100%;height:7px;"><div class="meter-fill" style="width:${{pct}}%;background:${{clr}};"></div></div>
+            </div>`;
+          }}).join('') + `</div>`
+        : '<div style="color:var(--muted);font-size:13px;">No open PR review bottlenecks.</div>';
 
-    function setRiskChip(risk) {{
-      activeRiskFilter = risk;
-      document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.chipRisk === risk));
-      filterPRs();
-    }}
+      document.getElementById('ciso-debt-count').textContent = (debt.active_waivers || 0) + ' ACTIVE';
+      const dEntries = debt.entries || [];
+      document.getElementById('ciso-debt-tbody').innerHTML = dEntries.length ? dEntries.slice(0, 6).map((w) => `
+        <tr>
+          <td class="mono" style="font-weight:600;">${{escHtml(w.cve_or_rule_id)}}</td>
+          <td>${{escHtml(w.repo_url)}} ${{w.is_crown_jewel ? "<span class='pill pill-amber'>CJ</span>" : ''}}</td>
+          <td>${{escHtml(w.approved_by)}}</td>
+          <td><span class="pill ${{w.expiring_soon || w.expired ? 'pill-rose' : 'pill-neutral'}}">${{w.days_left}}d left</span></td>
+        </tr>
+      `).join('') : '<tr><td colspan="4" class="empty-row">Zero active risk-acceptance waivers.</td></tr>';
 
-    function handleGlobalSearch(val) {{
-      activeSearch = (val || '').toLowerCase();
-      if (activeSearch && document.getElementById('view-summary').classList.contains('active')) {{
-        showView('prs');
-      }}
-      filterPRs();
+      document.getElementById('ciso-tox-count').textContent = (tox.count || 0) + ' PRIORITY RISKS';
+      const toxItems = tox.items || [];
+      document.getElementById('ciso-tox-tbody').innerHTML = toxItems.length ? toxItems.slice(0, 12).map((t) => {{
+        const barClr = t.toxicity_score >= 85 ? '#e11d48' : '#d97706';
+        const factors = (t.factors || []).slice(0, 4).map((f) => `<span class="pill ${{f.includes('TIER-0') ? 'pill-amber' : f.includes('INTERNET') || f.includes('KEV') ? 'pill-rose' : f.includes('FIX') ? 'pill-emerald' : 'pill-neutral'}}" style="margin:1px 2px;">${{escHtml(f)}}</span>`).join('');
+        return `<tr>
+          <td><div class="cell-primary">${{escHtml(t.asset_name)}}</div><div class="cell-secondary">${{escHtml(t.tier_label)}} &middot; <span class="mono">${{escHtml(t.fix_unit_id)}}</span></div></td>
+          <td><span class="pill ${{t.severity === 'critical' ? 'pill-rose' : 'pill-amber'}}">${{escHtml(String(t.severity).toUpperCase())}}</span></td>
+          <td><span class="pill ${{t.risk_level === 'critical' ? 'pill-rose' : t.risk_level === 'high' ? 'pill-amber' : 'pill-emerald'}}">${{escHtml(String(t.risk_level).toUpperCase())}}${{t.draft ? ' · DRAFT' : ''}}</span></td>
+          <td><div class="meter-wrap"><div class="meter-track"><div class="meter-fill" style="width:${{t.toxicity_score}}%;background:${{barClr}};"></div></div><span class="mono" style="font-weight:600;">${{t.toxicity_score}}</span></div></td>
+          <td>${{factors}}</td>
+          <td>${{escHtml(t.owner)}}</td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button class="btn-ghost" type="button" onclick="openImpactByFixId('${{escHtml(t.fix_unit_id)}}')">Impact</button>
+            <button class="btn-ghost" type="button" onclick="openFocusedPRGraph('${{escHtml(t.fix_unit_id)}}')">Graph &rarr;</button>
+          </td>
+        </tr>`;
+      }}).join('') : '<tr><td colspan="7" class="empty-row">No active Toxic Combinations detected on Crown Jewels.</td></tr>';
+    }} catch (err) {{
+      console.error(err);
     }}
+  }}
 
-    function filterPRs() {{
-      const dom = document.getElementById('f-domain').value;
-      const out = document.getElementById('f-outcome').value;
-      document.querySelectorAll('#pr-tbody tr.pr-row').forEach((tr) => {{
-        const ok = (!activeSearch || tr.dataset.search.includes(activeSearch))
-          && (!activeRiskFilter || tr.dataset.risk === activeRiskFilter)
-          && (!dom || tr.dataset.domain === dom)
-          && (!out || tr.dataset.outcome === out);
-        tr.style.display = ok ? '' : 'none';
+  // --- DEDICATED WAR ROOM ---
+  function quickWarQuery(q) {{
+    document.getElementById('zd-input').value = q;
+    runWarRoomSearch();
+  }}
+
+  async function runWarRoomSearch() {{
+    const q = (document.getElementById('zd-input').value || '').trim();
+    if (!q) return;
+    LAST_WR_QUERY = q;
+    const st = document.getElementById('zd-status');
+    const lbtn = document.getElementById('zd-launch-btn');
+    st.textContent = 'Scanning fleet...';
+    const res = await fetch('/api/v1/executive/zero-day?q=' + encodeURIComponent(q));
+    if (!res.ok) {{ st.textContent = 'Query failed'; return; }}
+    const d = await res.json();
+    document.getElementById('wr-k-cj').textContent = String(d.crown_jewels_affected || 0);
+    document.getElementById('wr-k-inet').textContent = String(d.internet_facing_affected || 0);
+    document.getElementById('wr-k-ready').textContent = String(d.verified_prs_ready || 0);
+    document.getElementById('wr-k-repos').textContent = String(d.unique_repos_affected || 0);
+    document.getElementById('wr-count').textContent = (d.total_matches || 0) + ' MATCHES';
+    st.textContent = d.total_matches + ' match(es) across ' + d.unique_repos_affected + ' repo(s)';
+    lbtn.style.display = d.suggested_campaign ? 'inline-flex' : 'none';
+    const items = d.items || [];
+    document.getElementById('wr-tbody').innerHTML = items.length ? items.map((it) => `
+      <tr>
+        <td><div class="cell-primary">${{escHtml(it.asset_name)}}</div><div class="cell-secondary mono">${{escHtml(it.repo_url)}}</div></td>
+        <td><span class="pill ${{it.is_crown_jewel ? 'pill-amber' : 'pill-neutral'}}">${{escHtml(it.tier_label)}}</span> ${{it.internet_facing ? "<span class='pill pill-rose'>INTERNET</span>" : ''}}</td>
+        <td><span class="mono code-chip">${{escHtml(it.fix_unit_id)}}</span> <span class="pill ${{it.severity === 'critical' ? 'pill-rose' : 'pill-amber'}}">${{escHtml(String(it.severity).toUpperCase())}}</span></td>
+        <td>${{it.verified_patch_ready ? "<span class='pill pill-emerald'>VERIFIED PATCH READY</span>" : "<span class='pill pill-neutral'>PENDING</span>"}}</td>
+        <td>${{escHtml(it.owner)}}</td>
+        <td style="text-align:right;white-space:nowrap;">
+          <button class="btn-ghost" type="button" onclick="openImpactByFixId('${{escHtml(it.fix_unit_id)}}')">Impact</button>
+          <button class="btn-ghost" type="button" onclick="openFocusedPRGraph('${{escHtml(it.fix_unit_id)}}')">Graph &rarr;</button>
+        </td>
+      </tr>
+    `).join('') : '<tr><td colspan="6" class="empty-row">No exposed apps, packages, or Crown Jewels matched "' + escHtml(q) + '".</td></tr>';
+  }}
+
+  async function launchWarRoomCampaign() {{
+    if (!LAST_WR_QUERY) return;
+    const st = document.getElementById('zd-status');
+    st.textContent = 'Creating Canary Fleet Campaign...';
+    const res = await fetch('/api/v1/executive/zero-day/launch-campaign', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ query: LAST_WR_QUERY }}),
+    }});
+    const d = await res.json();
+    if (res.ok) {{ st.textContent = 'Launched Campaign ' + d.id + '. Reloading...'; setTimeout(() => location.reload(), 700); }}
+    else {{ st.textContent = 'Error: ' + (d.detail || res.status); }}
+  }}
+
+  // --- CROWN JEWELS REGISTRY ---
+  async function loadCrownJewels() {{
+    const res = await fetch('/api/v1/executive/summary');
+    if (!res.ok) return;
+    const data = await res.json();
+    const assets = (data.crown_jewel_posture && data.crown_jewel_posture.assets) || [];
+    document.getElementById('cj-total-badge').textContent = assets.length + ' TAGGED';
+    document.getElementById('nav-cj-badge').textContent = String(assets.length);
+    document.getElementById('cj-tbody').innerHTML = assets.length ? assets.map((a) => `
+      <tr>
+        <td><div class="cell-primary">${{escHtml(a.name)}}</div><div class="cell-secondary mono">${{escHtml(a.asset_key)}}</div></td>
+        <td><span class="pill ${{a.tier === 'tier_0' ? 'pill-amber' : a.tier === 'tier_1' ? 'pill-indigo' : 'pill-neutral'}}">${{escHtml(a.tier_label)}}</span></td>
+        <td>${{(a.attributes || []).map((at) => `<span class="pill pill-neutral" style="margin:1px 2px;">${{escHtml(at)}}</span>`).join('') || '—'}}</td>
+        <td>${{escHtml(a.owner)}}</td>
+        <td class="mono">${{a.critical_high_open}} open (${{a.merged_prs}} merged)</td>
+        <td><span class="pill ${{a.status === 'at_risk' ? 'pill-rose' : 'pill-emerald'}}">${{a.status === 'at_risk' ? 'At Risk' : 'Protected'}}</span></td>
+        <td style="text-align:right;"><button class="btn-ghost" type="button" onclick="deleteCrownJewel('${{escHtml(a.id)}}')">Remove</button></td>
+      </tr>
+    `).join('') : '<tr><td colspan="7" class="empty-row">No Crown Jewels tagged yet. Click <strong>+ Tag Asset</strong> above.</td></tr>';
+  }}
+
+  async function saveCrownJewel() {{
+    const toast = document.getElementById('cj-toast');
+    const key = (document.getElementById('cj-key').value || '').trim();
+    const name = (document.getElementById('cj-name').value || '').trim() || key;
+    const tier = document.getElementById('cj-tier').value;
+    const attrs = (document.getElementById('cj-attrs').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const owner = (document.getElementById('cj-owner').value || '').trim();
+    if (!key) {{ toast.style.color = '#be123c'; toast.textContent = 'Asset Key required'; return; }}
+    const res = await fetch('/api/v1/crown-jewels', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ asset_key: key, name, tier, attributes: attrs, owner }}),
+    }});
+    if (res.ok) {{
+      toast.style.color = '#047857'; toast.textContent = 'Saved!';
+      document.getElementById('cj-key').value = ''; document.getElementById('cj-name').value = '';
+      document.getElementById('cj-slide').classList.remove('open');
+      loadCrownJewels();
+    }} else {{
+      const d = await res.json(); toast.style.color = '#be123c'; toast.textContent = d.detail || 'Error';
+    }}
+  }}
+
+  async function deleteCrownJewel(id) {{
+    const res = await fetch('/api/v1/crown-jewels/' + encodeURIComponent(id), {{ method: 'DELETE' }});
+    if (res.ok) loadCrownJewels();
+  }}
+
+  // --- CONNECTORS UI (NO-CODE) ---
+  const CONN_PRESETS = {{
+    wiz: {{ name: 'Wiz Cloud & AppSec (OCSF)', category: 'scanner', url: 'https://api.us1.app.wiz.io/graphql', env: 'WIZ_API_TOKEN' }},
+    qualys: {{ name: 'Qualys VMDR', category: 'scanner', url: 'https://qualysapi.qualys.com/api/2.0/fo/', env: 'QUALYS_API_TOKEN' }},
+    tenable: {{ name: 'Tenable.io Vulnerability Mgmt', category: 'scanner', url: 'https://cloud.tenable.com', env: 'TENABLE_API_KEYS' }},
+    traceable: {{ name: 'Traceable AI (API Security)', category: 'scanner', url: 'https://api.traceable.ai/graphql', env: 'TRACEABLE_API_TOKEN' }},
+    akamai: {{ name: 'Akamai API Security', category: 'scanner', url: 'https://api.akamai.com/apisec/v1', env: 'AKAMAI_API_TOKEN' }},
+    github: {{ name: 'GitHub / GitHub Enterprise', category: 'scm', url: 'https://api.github.com', env: 'GITHUB_TOKEN' }},
+    gitlab: {{ name: 'GitLab Enterprise', category: 'scm', url: 'https://gitlab.com', env: 'GITLAB_TOKEN' }},
+    splunk_hec: {{ name: 'Splunk HEC Telemetry Sink', category: 'siem_sink', url: 'https://splunk.internal:8088/services/collector/event', env: 'SPLUNK_HEC_TOKEN' }},
+    datadog: {{ name: 'Datadog Logs Sink', category: 'siem_sink', url: 'https://http-intake.logs.datadoghq.com/api/v2/logs', env: 'DD_API_KEY' }},
+    elastic: {{ name: 'Elasticsearch / OpenSearch', category: 'siem_sink', url: 'https://es.internal:9200/openremedy/_doc', env: 'ELASTIC_API_KEY' }},
+    servicenow: {{ name: 'ServiceNow Table API', category: 'itsm_chatops', url: 'https://corp.service-now.com', env: 'SERVICENOW_API_TOKEN' }},
+    jira: {{ name: 'Jira Cloud / Data Center', category: 'itsm_chatops', url: 'https://corp.atlassian.net', env: 'JIRA_API_TOKEN' }},
+    teams: {{ name: 'Microsoft Teams Adaptive Cards', category: 'itsm_chatops', url: 'https://outlook.office.com/webhook/...', env: 'TEAMS_WEBHOOK_URL' }},
+    slack: {{ name: 'Slack Security Alerts', category: 'itsm_chatops', url: 'https://hooks.slack.com/services/...', env: 'SLACK_WEBHOOK_URL' }},
+    pagerduty: {{ name: 'PagerDuty Events v2 (KEV/Crit)', category: 'itsm_chatops', url: 'https://events.pagerduty.com/v2/enqueue', env: 'PAGERDUTY_ROUTING_KEY' }},
+    ollama: {{ name: 'Local Ollama / vLLM Endpoint', category: 'llm', url: 'http://127.0.0.1:11434/v1', env: 'OPENAI_API_KEY' }},
+  }};
+
+  function applyConnectorPreset(p) {{
+    const pr = CONN_PRESETS[p];
+    if (!pr) return;
+    document.getElementById('cn-name').value = pr.name;
+    document.getElementById('cn-category').value = pr.category;
+    document.getElementById('cn-url').value = pr.url;
+    document.getElementById('cn-env').value = pr.env;
+  }}
+
+  function quickConnector(p) {{
+    document.getElementById('conn-slide').classList.add('open');
+    document.getElementById('cn-provider').value = p;
+    applyConnectorPreset(p);
+  }}
+
+  async function loadConnectors() {{
+    const res = await fetch('/api/v1/connectors');
+    if (!res.ok) return;
+    const list = await res.json();
+    document.getElementById('conn-count-badge').textContent = list.length + ' CONFIGURED';
+    document.getElementById('nav-conn-badge').textContent = String(list.length);
+    document.getElementById('conn-tbody').innerHTML = list.length ? list.map((c) => {{
+      const stCls = c.status === 'connected' ? 'pill-emerald' : (c.status === 'needs_attention' ? 'pill-amber' : 'pill-neutral');
+      return `<tr>
+        <td><div class="cell-primary">${{escHtml(c.name)}}</div><div class="cell-secondary mono">${{escHtml(c.provider)}} &middot; ${{escHtml(c.id)}}</div></td>
+        <td><span class="pill pill-neutral">${{escHtml(c.category.toUpperCase())}}</span></td>
+        <td class="mono">${{escHtml(c.endpoint_url || '—')}}</td>
+        <td><span class="mono code-chip">${{escHtml(c.auth_env_var || 'none')}}</span> ${{c.auth_env_present ? "<span class='pill pill-emerald'>SET</span>" : (c.auth_env_var ? "<span class='pill pill-amber'>ENV UNSET</span>" : '')}}</td>
+        <td><span class="pill ${{stCls}}">${{escHtml(c.status.toUpperCase())}}</span>${{c.last_test_message ? `<div class="cell-secondary">${{escHtml(c.last_test_message)}}</div>` : ''}}</td>
+        <td style="text-align:right;white-space:nowrap;">
+          <button class="btn-ghost" type="button" onclick="testConnector('${{escHtml(c.id)}}')">Test</button>
+          <button class="btn-ghost" type="button" onclick="deleteConnector('${{escHtml(c.id)}}')">Remove</button>
+        </td>
+      </tr>`;
+    }}).join('') : '<tr><td colspan="6" class="empty-row">No connectors configured yet. Click any <strong>Quick Add</strong> preset or <strong>+ Add Connector</strong> above.</td></tr>';
+  }}
+
+  async function saveConnector() {{
+    const toast = document.getElementById('cn-toast');
+    const payload = {{
+      provider: document.getElementById('cn-provider').value,
+      name: (document.getElementById('cn-name').value || '').trim(),
+      category: document.getElementById('cn-category').value,
+      endpoint_url: (document.getElementById('cn-url').value || '').trim(),
+      auth_env_var: (document.getElementById('cn-env').value || '').trim(),
+      enabled: true,
+    }};
+    if (!payload.name) {{ toast.textContent = 'Name required'; return; }}
+    const res = await fetch('/api/v1/connectors', {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify(payload),
+    }});
+    if (res.ok) {{
+      toast.style.color = '#047857'; toast.textContent = 'Saved!';
+      document.getElementById('conn-slide').classList.remove('open');
+      loadConnectors();
+    }} else {{
+      const d = await res.json(); toast.style.color = '#be123c'; toast.textContent = d.detail || 'Error';
+    }}
+  }}
+
+  async function testConnector(id) {{
+    await fetch('/api/v1/connectors/' + encodeURIComponent(id) + '/test', {{ method: 'POST' }});
+    loadConnectors();
+  }}
+
+  async function deleteConnector(id) {{
+    await fetch('/api/v1/connectors/' + encodeURIComponent(id), {{ method: 'DELETE' }});
+    loadConnectors();
+  }}
+
+  // --- ISOMETRIC FACTORY-STYLE DEPENDENCY GRAPH (REAL DATA DRIVEN!) ---
+  let GRAPH_MODE = 'fleet';
+  let GRAPH_THEME = 'light';
+  let EXPANDED_REPO = null;
+  let SELECTED_PR_ID = PRS.length ? PRS[0].fix_unit_id : '';
+  let CURRENT_MERMAID = '';
+
+  function initGraphExplorer() {{
+    const sel = document.getElementById('pr-picker');
+    if (sel && sel.options.length === 0) {{
+      PRS.forEach((p) => {{
+        const opt = document.createElement('option');
+        opt.value = p.fix_unit_id;
+        opt.textContent = p.fix_unit_id + ' — ' + String(p.risk_level || 'low').toUpperCase() + (p.draft ? ' [DRAFT]' : '') + ' (' + String(p.domain || '').toUpperCase() + ')';
+        sel.appendChild(opt);
       }});
+      if (SELECTED_PR_ID) sel.value = SELECTED_PR_ID;
     }}
+    renderIsoGraph();
+  }}
 
-    function makeTag(text, cls) {{
-      const s = document.createElement('span');
-      s.className = 'tag ' + cls;
-      s.textContent = text;
-      return s;
+  function setGraphMode(m) {{
+    GRAPH_MODE = m;
+    document.getElementById('mode-fleet-btn').classList.toggle('active', m === 'fleet');
+    document.getElementById('mode-pr-btn').classList.toggle('active', m === 'pr');
+    document.getElementById('pr-picker').style.display = m === 'pr' ? 'inline-block' : 'none';
+    document.getElementById('collapse-all-btn').style.display = m === 'fleet' ? 'inline-flex' : 'none';
+    renderIsoGraph();
+  }}
+
+  function setGraphTheme(t) {{
+    GRAPH_THEME = t;
+    document.getElementById('theme-light-btn').classList.toggle('active', t === 'light');
+    document.getElementById('theme-dark-btn').classList.toggle('active', t === 'dark');
+    document.getElementById('graph-stage').classList.toggle('dark-canvas', t === 'dark');
+    renderIsoGraph();
+  }}
+
+  function openFocusedPRGraph(fixId) {{
+    SELECTED_PR_ID = fixId || SELECTED_PR_ID;
+    showView('graph');
+    const sel = document.getElementById('pr-picker');
+    if (sel && SELECTED_PR_ID) sel.value = SELECTED_PR_ID;
+    setGraphMode('pr');
+  }}
+
+  function selectPRGraph(fixId) {{
+    SELECTED_PR_ID = fixId;
+    renderIsoGraph();
+  }}
+
+  function collapseAllFleet() {{
+    EXPANDED_REPO = null;
+    renderIsoGraph();
+  }}
+
+  function toggleFleetAsset(repoUrl) {{
+    EXPANDED_REPO = (EXPANDED_REPO === repoUrl) ? null : repoUrl;
+    const match = PRS.find((p) => p.repo_url === repoUrl);
+    if (match) SELECTED_PR_ID = match.fix_unit_id;
+    renderIsoGraph();
+  }}
+
+  function switchInspTab(tab) {{
+    document.querySelectorAll('.insp-tab').forEach((b) => b.classList.toggle('active', b.dataset.it === tab));
+    ['diff', 'impact', 'mermaid'].forEach((t) => document.getElementById('it-' + t).style.display = t === tab ? 'block' : 'none');
+  }}
+
+  function copyMermaid() {{
+    if (navigator.clipboard && CURRENT_MERMAID) navigator.clipboard.writeText(CURRENT_MERMAID);
+    const b = document.getElementById('copy-mmd-btn');
+    b.textContent = 'Copied ✓';
+    setTimeout(() => b.textContent = 'Copy Mermaid', 1400);
+  }}
+
+  function openSelectedPRDrawer() {{
+    if (SELECTED_PR_ID) openImpactByFixId(SELECTED_PR_ID);
+  }}
+
+  function formatDiffHtml(diffText) {{
+    if (!diffText || !diffText.trim()) return '<span class="dl">No unified diff stored for this PR.</span>';
+    return diffText.split('\\n').map((line) => {{
+      let cls = '';
+      if (line.startsWith('@@')) cls = 'hunk';
+      else if (line.startsWith('+') && !line.startsWith('+++')) cls = line.toLowerCase().includes('co-fix') ? 'cofix' : 'add';
+      else if (line.startsWith('-') && !line.startsWith('---')) cls = 'del';
+      return `<span class="dl ${{cls}}">${{escHtml(line)}}</span>`;
+    }}).join('');
+  }}
+
+  async function hydrateGraphInspector(pr) {{
+    if (!pr) return;
+    const imp = pr.impact || {{}};
+    const risk = String(pr.risk_level || imp.risk_level || 'low').toUpperCase();
+    document.getElementById('g-pr-title').textContent = pr.fix_unit_id + ' · ' + (imp.change_type || 'Security Remediation');
+    document.getElementById('g-pr-sub').textContent = pr.repo_url;
+    const badge = document.getElementById('g-pr-badge');
+    badge.textContent = pr.draft ? 'AUTO-DRAFT · ' + risk : 'READY · ' + risk;
+    badge.className = 'pill ' + (pr.draft ? 'pill-amber' : 'pill-emerald');
+    const diffMatch = (pr.patch_diff || '').match(/^\\+\\+\\+\\s+b\\/([^\\s]+)/m);
+    document.getElementById('g-file-name').textContent = diffMatch ? diffMatch[1] : 'Proposed Patch Diff';
+    document.getElementById('g-diff-pre').innerHTML = formatDiffHtml(pr.patch_diff);
+    document.getElementById('g-why-txt').textContent = imp.summary || (pr.draft ? 'Auto-drafted by OpenRemedy Blast Radius / Crown Jewel policy for human sign-off.' : 'Verified cleanly in isolated sandbox.');
+
+    const conflicts = [...(imp.peer_conflicts || []), ...(imp.runtime_warnings || [])];
+    document.getElementById('g-conflicts-list').innerHTML = conflicts.length
+      ? conflicts.map((c) => `<div class="conflict-row"><span>&#9888;</span><span>${{escHtml(typeof c === 'string' ? c : JSON.stringify(c))}}</span></div>`).join('')
+      : '<div style="font-size:12px;color:var(--emerald);padding:4px 0;">&#10003; Zero breaking conflicts or runtime warnings detected.</div>';
+
+    const checklist = imp.review_checklist || [];
+    document.getElementById('g-cofix-list').innerHTML = checklist.length
+      ? checklist.map((c) => `<div class="cofix-row"><span>&#10003;</span><span>${{escHtml(c)}}</span></div>`).join('')
+      : '<div class="cofix-row"><span>&#10003;</span><span>Standard review &amp; merge after CI passes.</span></div>';
+
+    try {{
+      const gRes = await fetch('/api/v1/prs/' + encodeURIComponent(pr.fix_unit_id) + '/graph');
+      if (gRes.ok) {{
+        const gData = await gRes.json();
+        CURRENT_MERMAID = gData.mermaid || '';
+        document.getElementById('insp-mermaid').textContent = CURRENT_MERMAID;
+      }}
+    }} catch (_e) {{}}
+  }}
+
+  function isoGrid(isDark) {{
+    const stroke = isDark ? '#141a24' : '#e6e9ef';
+    let lines = '';
+    for (let i = -540; i < 1400; i += 44) {{
+      lines += `<line x1="${{i}}" y1="0" x2="${{i + 540}}" y2="540" stroke="${{stroke}}" stroke-width="0.9" />`;
+      lines += `<line x1="${{i}}" y1="540" x2="${{i + 540}}" y2="0" stroke="${{stroke}}" stroke-width="0.9" />`;
     }}
+    return `<g opacity="${{isDark ? '0.85' : '0.65'}}">${{lines}}</g>`;
+  }}
 
-    function appendInlineCodeText(el, raw) {{
-      const parts = String(raw).split('`');
-      parts.forEach((seg, i) => {{
-        if (!seg) return;
-        if (i % 2 === 1) {{
-          const code = document.createElement('code');
-          code.className = 'mono code-chip';
-          code.textContent = seg;
-          el.appendChild(code);
-        }} else {{
-          el.appendChild(document.createTextNode(seg));
+  function isoPillar(cx, cy, h, isDark, strokeAccent) {{
+    const topF = isDark ? '#232935' : '#e2e8f0';
+    const leftF = isDark ? '#181d26' : '#cbd5e1';
+    const rightF = isDark ? '#11151d' : '#f1f5f9';
+    const st = strokeAccent || (isDark ? '#4b5563' : '#64748b');
+    const w = 22, d = 12;
+    return `
+      <polygon points="${{cx}},${{cy-h-d}} ${{cx+w}},${{cy-h}} ${{cx}},${{cy-h+d}} ${{cx-w}},${{cy-h}}" fill="${{topF}}" stroke="${{st}}" stroke-width="1.2" />
+      <polygon points="${{cx-w}},${{cy-h}} ${{cx}},${{cy-h+d}} ${{cx}},${{cy+d}} ${{cx-w}},${{cy}}" fill="${{leftF}}" stroke="${{st}}" stroke-width="1.2" />
+      <polygon points="${{cx+w}},${{cy-h}} ${{cx}},${{cy-h+d}} ${{cx}},${{cy+d}} ${{cx+w}},${{cy}}" fill="${{rightF}}" stroke="${{st}}" stroke-width="1.2" />
+    `;
+  }}
+
+  function isoTray(cx, cy, isDark, accentColor, countBadge) {{
+    const baseF = isDark ? '#131720' : '#f1f5f9';
+    const st = isDark ? '#525e70' : '#64748b';
+    const w = 24, d = 12;
+    let s = `
+      <polygon points="${{cx}},${{cy-d}} ${{cx+w}},${{cy}} ${{cx}},${{cy+d}} ${{cx-w}},${{cy}}" fill="${{baseF}}" stroke="${{st}}" stroke-width="1.2" />
+      <polygon points="${{cx-w}},${{cy}} ${{cx}},${{cy+d}} ${{cx}},${{cy+d+11}} ${{cx-w}},${{cy+11}}" fill="${{isDark ? '#1a202c' : '#cbd5e1'}}" stroke="${{st}}" stroke-width="1.2" />
+      <polygon points="${{cx+w}},${{cy}} ${{cx}},${{cy+d}} ${{cx}},${{cy+d+11}} ${{cx+w}},${{cy+11}}" fill="${{isDark ? '#0f131b' : '#e2e8f0'}}" stroke="${{st}}" stroke-width="1.2" />
+      <polygon points="${{cx-11}},${{cy-3}} ${{cx-2}},${{cy+2}} ${{cx-2}},${{cy-14}} ${{cx-11}},${{cy-19}}" fill="${{accentColor}}" opacity="0.92" />
+      <polygon points="${{cx+1}},${{cy+2}} ${{cx+10}},${{cy-3}} ${{cx+10}},${{cy-17}} ${{cx+1}},${{cy-12}}" fill="${{accentColor}}" opacity="0.62" />
+    `;
+    if (countBadge != null) {{
+      s += `<circle cx="${{cx + 22}}" cy="${{cy - 18}}" r="9" fill="${{accentColor}}" />
+            <text x="${{cx + 22}}" y="${{cy - 14.5}}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">${{countBadge}}</text>`;
+    }}
+    return s;
+  }}
+
+  function stageTag(x, y, num, label, isDark) {{
+    const bg = isDark ? '#1c2230' : '#e5e7eb';
+    const numC = isDark ? '#cbd5e1' : '#111827';
+    const lblC = isDark ? '#94a3b8' : '#4b5563';
+    return `<rect x="${{x}}" y="${{y}}" width="22" height="17" rx="3" fill="${{bg}}" />
+            <text x="${{x + 11}}" y="${{y + 12}}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="ui-monospace,monospace" fill="${{numC}}">${{num}}</text>
+            <text x="${{x + 29}}" y="${{y + 12}}" font-size="10" font-weight="700" letter-spacing="0.08em" font-family="ui-monospace,monospace" fill="${{lblC}}">${{label}}</text>`;
+  }}
+
+  function statusPill(cx, cy, text, accent, isDark) {{
+    const w = Math.max(78, text.length * 6.5 + 16);
+    const bg = isDark ? 'rgba(15,20,30,0.88)' : '#ffffff';
+    return `<rect x="${{cx - w/2}}" y="${{cy}}" width="${{w}}" height="19" rx="4" fill="${{bg}}" stroke="${{accent}}" stroke-width="1.1" />
+            <text x="${{cx}}" y="${{cy + 12.5}}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="ui-monospace,monospace" letter-spacing="0.05em" fill="${{accent}}">${{escHtml(text)}}</text>`;
+  }}
+
+  function renderIsoGraph() {{
+    const svg = document.getElementById('iso-svg');
+    if (!svg) return;
+    const isDark = GRAPH_THEME === 'dark';
+    const txt = isDark ? '#f1f5f9' : '#0f172a';
+    const sub = isDark ? '#8b97ab' : '#64748b';
+    const lineC = isDark ? '#475569' : '#94a3b8';
+    const orange = '#f97316';
+    const green = '#10b981';
+    const gold = '#d97706';
+
+    let out = isoGrid(isDark);
+
+    if (GRAPH_MODE === 'fleet') {{
+      out += stageTag(42, 28, '01', 'INGEST', isDark);
+      out += stageTag(204, 28, '02', 'ORCHESTRATOR', isDark);
+      out += stageTag(396, 28, '03', 'ASSETS (CLICK TO EXPAND)', isDark);
+      out += stageTag(692, 28, '04', 'DRAFT PR & DEPS', isDark);
+
+      out += `<text x="44" y="246" font-size="10.5" font-family="ui-monospace,monospace" fill="${{sub}}">Trivy</text>
+              <text x="44" y="266" font-size="10.5" font-family="ui-monospace,monospace" fill="${{sub}}">CodeQL</text>
+              <text x="44" y="286" font-size="10.5" font-family="ui-monospace,monospace" fill="${{sub}}">Prowler</text>`;
+      out += isoPillar(136, 285, 58, isDark);
+      out += `<text x="136" y="316" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{sub}}">8 domains</text>`;
+      out += `<path d="M 160 268 L 226 268" fill="none" stroke="${{lineC}}" stroke-width="1.3" stroke-dasharray="4 4" />`;
+      out += `<circle cx="193" cy="268" r="3" fill="${{isDark ? '#e2e8f0' : '#475569'}}" />`;
+      out += isoPillar(250, 282, 26, isDark);
+      out += `<text x="250" y="315" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{sub}}">blast guard</text>`;
+
+      // Group real PRs by repo_url (max 4 top repos for clean uncluttered view)
+      const byRepo = new Map();
+      PRS.forEach((p) => {{
+        const key = p.repo_url || 'repository';
+        if (!byRepo.has(key)) byRepo.set(key, []);
+        byRepo.get(key).push(p);
+      }});
+      const repos = Array.from(byRepo.entries()).slice(0, 4);
+      const stepY = repos.length <= 3 ? 132 : 108;
+      const startY = repos.length <= 3 ? 124 : 102;
+
+      repos.forEach(([repoUrl, rPrs], idx) => {{
+        const y = startY + idx * stepY;
+        const shortName = repoUrl.replace(/\\/+$/, '').split('/').pop() || repoUrl;
+        const isExp = EXPANDED_REPO === repoUrl;
+        const dimmed = EXPANDED_REPO && !isExp;
+        const op = dimmed ? 0.25 : 1;
+        const highCnt = rPrs.filter((p) => ['critical', 'high'].includes(String(p.risk_level || '').toLowerCase())).length;
+        const topPr = rPrs[0];
+
+        out += `<path d="M 274 268 C 335 268, 355 ${{y}}, 422 ${{y}}" fill="none" stroke="${{isExp ? orange : lineC}}" stroke-width="${{isExp ? 1.8 : 1.3}}" stroke-dasharray="4 4" opacity="${{op}}" />`;
+        out += `<g style="cursor:pointer;" opacity="${{op}}" onclick="toggleFleetAsset('${{escHtml(repoUrl)}}')">
+          ${{isoPillar(452, y + 14, 28, isDark, isExp ? orange : gold)}}
+          <circle cx="474" cy="${{y - 16}}" r="9" fill="${{highCnt ? orange : green}}" />
+          <text x="474" y="${{y - 12.5}}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">${{rPrs.length}}</text>
+          <text x="452" y="${{y + 44}}" text-anchor="middle" font-size="11" font-weight="600" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(shortName.slice(0, 26))}}</text>
+          <text x="452" y="${{y + 59}}" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="${{gold}}">${{highCnt}} high/crit · ${{isExp ? 'collapse' : 'expand +'}}</text>
+        </g>`;
+
+        if (isExp && topPr) {{
+          const imp = topPr.impact || {{}};
+          const confs = [...(imp.peer_conflicts || []), ...(imp.runtime_warnings || [])];
+          if (confs.length) {{
+            out += `<path d="M 730 140 L 730 82 L 250 82 L 250 240" fill="none" stroke="${{orange}}" stroke-width="1.3" stroke-dasharray="5 4" />`;
+            out += `<text x="490" y="75" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{orange}}">blast conflict detected -> auto-draft + co-fix guidance</text>`;
+          }}
+          out += `<path d="M 480 ${{y}} C 565 ${{y}}, 605 205, 700 205" fill="none" stroke="${{topPr.draft ? orange : green}}" stroke-width="1.6" stroke-dasharray="4 4" />`;
+          out += `<g style="cursor:pointer;" onclick="openFocusedPRGraph('${{escHtml(topPr.fix_unit_id)}}')">
+            ${{isoTray(730, 205, isDark, topPr.draft ? orange : green, rPrs.length)}}
+            <text x="730" y="172" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(topPr.fix_unit_id)}}</text>
+            ${{statusPill(730, 234, topPr.draft ? 'YOU REVIEW DRAFT' : 'READY PR', topPr.draft ? orange : green, isDark)}}
+            <text x="730" y="270" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{sub}}">click for 4-stage PR flow →</text>
+          </g>`;
+
+          const items = [
+            ...confs.slice(0, 2).map((c) => ({{ label: String(c).slice(0, 24), sub: 'conflict / warning', brk: true }})),
+            ...(imp.code_call_sites || []).slice(0, 1).map((c) => ({{ label: String(c).slice(0, 24), sub: 'code call-site', brk: false }})),
+          ];
+          if (!items.length) items.push({{ label: 'sandbox verified', sub: '0 breaking conflicts', brk: false }});
+          items.forEach((im, ci) => {{
+            const iy = 326 + ci * 64;
+            const c = im.brk ? orange : green;
+            out += `<path d="M 480 ${{y}} C 575 ${{y}}, 605 ${{iy}}, 675 ${{iy}}" fill="none" stroke="${{c}}" stroke-width="1.3" stroke-dasharray="4 4" />`;
+            out += `<ellipse cx="730" cy="${{iy}}" rx="58" ry="16" fill="none" stroke="${{c}}" stroke-width="1.3" stroke-dasharray="3 3" />`;
+            out += `<circle cx="680" cy="${{iy - 7}}" r="3.5" fill="${{c}}" />`;
+            out += `<text x="730" y="${{iy + 3}}" text-anchor="middle" font-size="10" font-weight="600" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(im.label)}}</text>`;
+            out += `<text x="730" y="${{iy + 29}}" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="${{sub}}">${{escHtml(im.sub)}}</text>`;
+          }});
         }}
       }});
-    }}
 
-    function addCard(parent, title, desc, items, variant) {{
-      if (!items || !items.length) return;
-      const box = document.createElement('div');
-      box.className = 'd-card' + (variant ? ' ' + variant : '');
-      const h = document.createElement('h3');
-      h.textContent = title;
-      box.appendChild(h);
-      if (desc) {{
-        const p = document.createElement('p');
-        p.className = 'desc';
-        p.textContent = desc;
-        box.appendChild(p);
+      if (!EXPANDED_REPO) {{
+        out += `<ellipse cx="735" cy="268" rx="96" ry="38" fill="none" stroke="${{lineC}}" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.75" />
+                <text x="735" y="264" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" fill="${{sub}}">click any asset cube</text>
+                <text x="735" y="281" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{sub}}">to expand draft PR &amp; deps</text>`;
       }}
-      const ul = document.createElement('ul');
-      items.forEach((txt) => {{
-        const li = document.createElement('li');
-        appendInlineCodeText(li, txt);
-        ul.appendChild(li);
-      }});
-      box.appendChild(ul);
-      parent.appendChild(box);
-    }}
-
-    let CURRENT_DRAWER_FIX_ID = '';
-    function openDrawerPRGraph() {{
-      if (!CURRENT_DRAWER_FIX_ID) return;
-      closeImpact();
-      openPRGraph(CURRENT_DRAWER_FIX_ID);
-    }}
-
-    function openImpact(idx) {{
-      const pr = PRS[idx];
-      if (!pr) return;
-      CURRENT_DRAWER_FIX_ID = pr.fix_unit_id || '';
+      const activePr = PRS.find((p) => p.fix_unit_id === SELECTED_PR_ID) || PRS[0];
+      hydrateGraphInspector(activePr);
+    }} else {{
+      // MODE 2: FOCUSED SINGLE-PR 4-STAGE ISOMETRIC FLOW
+      const pr = PRS.find((p) => p.fix_unit_id === SELECTED_PR_ID) || PRS[0];
+      if (!pr) {{
+        svg.innerHTML = `<text x="40" y="60" fill="${{sub}}" font-size="13">No tracked PRs available yet.</text>`;
+        return;
+      }}
       const imp = pr.impact || {{}};
-      const risk = String(pr.risk_level || imp.risk_level || 'low').toLowerCase();
-
-      const badges = document.getElementById('d-badges');
-      badges.textContent = '';
-      badges.appendChild(makeTag('BLAST RISK: ' + risk.toUpperCase(), 'risk-' + risk));
-      badges.appendChild(document.createTextNode(' '));
-      badges.appendChild(makeTag(String(pr.domain || 'unknown').toUpperCase(), 'neutral'));
-      if (pr.draft) badges.appendChild(makeTag('AUTO-DRAFT PR', 'draft'));
-
-      document.getElementById('d-title').textContent = pr.fix_unit_id + ' — ' + (imp.change_type || 'Security Remediation');
-      document.getElementById('d-sub').textContent = (imp.summary ? imp.summary + ' · ' : '') + pr.repo_url;
-
-      const linkEl = document.getElementById('d-pr-link');
-      if (pr.pr_url && (pr.pr_url.startsWith('http://') || pr.pr_url.startsWith('https://'))) {{
-        linkEl.href = pr.pr_url;
-        linkEl.style.display = 'inline-flex';
-      }} else {{
-        linkEl.style.display = 'none';
-      }}
-
-      const body = document.getElementById('d-body');
-      body.textContent = '';
-
-      const strip = document.createElement('div');
-      strip.className = 'stat-strip';
-      const stats = [
-        ['Peer Conflicts', (imp.peer_conflicts || []).length],
-        ['Runtime Warnings', (imp.runtime_warnings || []).length],
-        ['Code Call-Sites', (imp.code_call_sites || []).length],
-        ['Linked Infra', (imp.related_infra_refs || []).length],
-        ['Catalog Services', (imp.downstream_services || []).length],
-      ];
-      stats.forEach(([label, count]) => {{
-        const c = document.createElement('div');
-        c.className = 'stat-mini';
-        const l = document.createElement('div');
-        l.className = 'lbl';
-        l.textContent = label;
-        const v = document.createElement('div');
-        v.className = 'val';
-        v.textContent = String(count);
-        if (label === 'Peer Conflicts' && count > 0) v.style.color = '#b91c1c';
-        if (label === 'Runtime Warnings' && count > 0) v.style.color = '#c2410c';
-        c.appendChild(l);
-        c.appendChild(v);
-        strip.appendChild(c);
-      }});
-      body.appendChild(strip);
-
-      addCard(body, 'Peer & Sibling Compatibility Conflicts', 'Action required: merging this upgrade alone may violate sibling package constraints in the same manifest.', imp.peer_conflicts, 'alert');
-      addCard(body, 'Potential Runtime & Breaking Effects', 'Behavioral, container, or infrastructure side-effects inferred from the exact patch diff.', imp.runtime_warnings, 'warn');
-      addCard(body, 'Parent & Dependent Packages', 'Packages in your lockfile/manifest depending on or constraining this library.', imp.parent_dependencies, '');
-      addCard(body, 'Impacted Code Call-Sites', 'Source files and line numbers importing or invoking the modified component.', imp.code_call_sites, '');
-      addCard(body, 'Downstream Internal Modules (2-Hop)', 'Internal modules importing files that depend on the changed package.', imp.downstream_modules, '');
-      addCard(body, 'Monorepo Sibling Manifests', 'Other manifests in this repository pinning the same dependency.', imp.sibling_manifests, '');
-      addCard(body, 'Linked Infrastructure & Deployments', 'Related Compose, Kubernetes Services/Ingress, or Terraform modules referencing this target.', imp.related_infra_refs, '');
-      addCard(body, 'Cross-Service Consumers (Catalog)', 'Services from Backstage catalog-info.yaml or asset-map.yaml linked to this component.', imp.downstream_services, '');
-
-      const verified = imp.verified_checks || [];
-      const blind = imp.blind_spots || [];
-      if (verified.length || blind.length) {{
-        const grid = document.createElement('div');
-        grid.className = 'two-col';
-        addCard(grid, 'Verified E2E by OpenRemedy', 'Executed automatically prior to PR creation.', verified, 'good');
-        addCard(grid, 'Not Verified (Blind Spots)', 'Requires staging validation or human sign-off before merge.', blind, 'warn');
-        body.appendChild(grid);
-      }}
-
+      const confs = imp.peer_conflicts || [];
+      const warns = imp.runtime_warnings || [];
+      const sites = imp.code_call_sites || [];
       const checks = imp.review_checklist || [];
-      if (checks.length) {{
-        const box = document.createElement('div');
-        box.className = 'd-card';
-        const h = document.createElement('h3');
-        h.textContent = 'Interactive Pre-Merge Developer Checklist';
-        box.appendChild(h);
-        const statusTxt = document.createElement('p');
-        statusTxt.className = 'desc';
-        statusTxt.textContent = '0 of ' + checks.length + ' review items confirmed';
-        box.appendChild(statusTxt);
-        const bar = document.createElement('div');
-        bar.className = 'progress-bar';
-        const fill = document.createElement('div');
-        fill.className = 'progress-fill';
-        bar.appendChild(fill);
-        box.appendChild(bar);
+      const shortRepo = (pr.repo_url || 'repository').replace(/\\/+$/, '').split('/').pop();
 
-        const updateProgress = () => {{
-          const all = box.querySelectorAll('input[type="checkbox"]');
-          let done = 0;
-          all.forEach((cb) => {{
-            if (cb.checked) done += 1;
-            cb.nextSibling.className = cb.checked ? 'check-done' : '';
-          }});
-          statusTxt.textContent = done + ' of ' + all.length + ' review items confirmed';
-          fill.style.width = Math.round((done / Math.max(all.length, 1)) * 100) + '%';
-        }};
+      out += stageTag(42, 28, '01', 'VULN / DRAFT PR', isDark);
+      out += stageTag(256, 28, '02', 'TARGET ASSET', isDark);
+      out += stageTag(468, 28, '03', 'AFFECTED DEPS', isDark);
+      out += stageTag(704, 28, '04', 'CO-FIX / MERGE GATE', isDark);
 
-        checks.forEach((item) => {{
-          const lbl = document.createElement('label');
-          lbl.className = 'check-row';
-          const cb = document.createElement('input');
-          cb.type = 'checkbox';
-          cb.addEventListener('change', updateProgress);
-          const span = document.createElement('span');
-          appendInlineCodeText(span, item);
-          lbl.appendChild(cb);
-          lbl.appendChild(span);
-          box.appendChild(lbl);
-        }});
-        body.appendChild(box);
+      if (confs.length || warns.length) {{
+        out += `<path d="M 526 145 L 526 82 L 122 82 L 122 224" fill="none" stroke="${{orange}}" stroke-width="1.4" stroke-dasharray="5 4" />`;
+        out += `<text x="325" y="75" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{orange}}">dependency risk loops back -> auto-draft + co-fix checklist</text>`;
       }}
 
-      if (pr.patch_diff && pr.patch_diff.trim()) {{
-        const dbox = document.createElement('div');
-        dbox.className = 'd-card';
-        const dh = document.createElement('h3');
-        dh.textContent = 'Proposed Patch Diff';
-        dbox.appendChild(dh);
-        const dp = document.createElement('p');
-        dp.className = 'desc';
-        dp.textContent = 'Exact unified diff verified prior to opening this pull request.';
-        dbox.appendChild(dp);
-        const pre = document.createElement('div');
-        pre.className = 'diff-box';
-        pr.patch_diff.split('\\n').forEach((line) => {{
-          const row = document.createElement('div');
-          row.className = 'diff-line';
-          if (line.startsWith('+') && !line.startsWith('+++')) row.className += ' diff-add';
-          else if (line.startsWith('-') && !line.startsWith('---')) row.className += ' diff-del';
-          else if (line.startsWith('@@')) row.className += ' diff-hunk';
-          row.textContent = line;
-          pre.appendChild(row);
-        }});
-        dbox.appendChild(pre);
-        body.appendChild(dbox);
-      }}
+      out += isoTray(122, 268, isDark, pr.draft ? orange : green, 1);
+      out += `<text x="122" y="232" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(pr.fix_unit_id)}}</text>`;
+      out += statusPill(122, 298, pr.draft ? 'AUTO-DRAFT PR' : 'READY PR', pr.draft ? orange : green, isDark);
+      out += `<text x="122" y="334" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="${{sub}}">${{escHtml(String(pr.domain || '').toUpperCase())}} · ${{escHtml(String(pr.risk_level || '').toUpperCase())}}</text>`;
 
-      document.getElementById('impact-drawer').classList.add('open');
-    }}
+      out += `<path d="M 150 268 L 288 268" fill="none" stroke="${{lineC}}" stroke-width="1.4" stroke-dasharray="4 4" />`;
+      out += `<circle cx="218" cy="268" r="3.5" fill="${{green}}" />`;
 
-    function closeImpact() {{
-      document.getElementById('impact-drawer').classList.remove('open');
-    }}
+      out += isoPillar(318, 282, 32, isDark, gold);
+      out += `<text x="318" y="316" text-anchor="middle" font-size="11" font-weight="600" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(shortRepo.slice(0, 22))}}</text>`;
+      out += `<text x="318" y="332" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="${{gold}}">${{escHtml(String(pr.severity || 'medium').toUpperCase())}} severity</text>`;
 
-    function toggleEnqueue() {{
-      document.getElementById('enqueue-box').classList.toggle('open');
-    }}
+      const depNodes = [
+        ...confs.slice(0, 2).map((c) => ({{ name: String(c).slice(0, 20), sub: 'peer conflict', brk: true }})),
+        ...warns.slice(0, 1).map((w) => ({{ name: String(w).slice(0, 20), sub: 'runtime warning', brk: true }})),
+        ...sites.slice(0, 1).map((s) => ({{ name: String(s).slice(0, 20), sub: 'code call-site', brk: false }})),
+      ].slice(0, 3);
+      if (!depNodes.length) depNodes.push({{ name: 'sandbox verified', sub: '0 conflicts found', brk: false }});
 
-    function exportReportJson() {{
-      const blob = new Blob([JSON.stringify(PRS, null, 2)], {{ type: 'application/json' }});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'openremedy-blast-radius-report.json';
-      a.click();
-      URL.revokeObjectURL(url);
-    }}
-
-    async function submitJob() {{
-      const repo = document.getElementById('eq-repo').value.trim();
-      const source = document.getElementById('eq-source').value.trim() || 'ui:manual';
-      const st = document.getElementById('eq-status');
-      if (!repo) {{ st.textContent = 'Enter a repository URL first.'; return; }}
-      st.textContent = 'Submitting...';
-      const resp = await fetch('/api/v1/jobs', {{
-        method: 'POST',
-        headers: {{ 'Content-Type': 'application/json' }},
-        body: JSON.stringify({{ repo_url: repo, source: source, findings_count: 0 }})
+      const sy = depNodes.length === 1 ? 268 : (depNodes.length === 2 ? 200 : 155);
+      depNodes.forEach((dn, idx) => {{
+        const y = sy + idx * 105;
+        const c = dn.brk ? orange : green;
+        out += `<path d="M 344 268 C 405 268, 415 ${{y}}, 468 ${{y}}" fill="none" stroke="${{c}}" stroke-width="${{dn.brk ? 1.7 : 1.3}}" stroke-dasharray="4 4" />`;
+        out += `<ellipse cx="526" cy="${{y}}" rx="58" ry="18" fill="none" stroke="${{c}}" stroke-width="1.4" stroke-dasharray="3 3" />`;
+        out += `<circle cx="476" cy="${{y - 8}}" r="4" fill="${{c}}" />`;
+        out += `<circle cx="576" cy="${{y + 8}}" r="3.5" fill="${{green}}" />`;
+        out += `<text x="526" y="${{y + 3}}" text-anchor="middle" font-size="10" font-weight="600" font-family="ui-monospace,monospace" fill="${{txt}}">${{escHtml(dn.name)}}</text>`;
+        out += `<text x="526" y="${{y + 33}}" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="${{sub}}">${{escHtml(dn.sub)}}</text>`;
+        out += `<path d="M 586 ${{y}} C 645 ${{y}}, 660 268, 725 268" fill="none" stroke="${{green}}" stroke-width="1.4" stroke-dasharray="4 4" />`;
       }});
-      const data = await resp.json();
-      if (resp.ok) {{
-        st.textContent = 'Queued ' + data.id + ' — refreshing...';
-        setTimeout(() => location.reload(), 600);
-      }} else {{
-        st.textContent = 'Error: ' + (data.detail || resp.status);
-      }}
+
+      out += isoTray(756, 268, isDark, green, Math.max(1, checks.length));
+      out += `<text x="756" y="232" text-anchor="middle" font-size="10.5" font-weight="700" font-family="ui-monospace,monospace" fill="${{txt}}">CO-FIX VERIFIED</text>`;
+      out += statusPill(756, 298, 'YOU REVIEW & MERGE', green, isDark);
+      out += statusPill(526, 476, 'SANDBOX VERIFIED · DIFF + CO-FIX READY IN RIGHT PANEL', green, isDark);
+
+      hydrateGraphInspector(pr);
     }}
 
-    if (window.location.hash.startsWith('#inspect=')) {{
-      const idx = parseInt(window.location.hash.slice(9), 10);
-      if (!Number.isNaN(idx) && idx >= 0 && idx < PRS.length) openImpact(idx);
-    }} else if (window.location.hash) {{
-      const viewKey = window.location.hash.slice(1).toLowerCase();
-      if (['summary', 'prs', 'jobs', 'campaigns', 'sla', 'guardrails'].includes(viewKey)) showView(viewKey);
+    svg.innerHTML = out;
+  }}
+
+  // --- FULL SLIDE-OVER BLAST RADIUS IMPACT DRAWER ---
+  function openImpactByFixId(fixId) {{
+    const idx = PRS.findIndex((p) => p.fix_unit_id === fixId);
+    if (idx >= 0) openImpact(idx);
+  }}
+
+  function openDrawerPRGraph() {{
+    if (!CURRENT_DRAWER_FIX_ID) return;
+    closeImpact();
+    openFocusedPRGraph(CURRENT_DRAWER_FIX_ID);
+  }}
+
+  function closeImpact() {{ document.getElementById('impact-drawer').classList.remove('open'); }}
+
+  function openImpact(idx) {{
+    const pr = PRS[idx];
+    if (!pr) return;
+    CURRENT_DRAWER_FIX_ID = pr.fix_unit_id || '';
+    const imp = pr.impact || {{}};
+    const risk = String(pr.risk_level || imp.risk_level || 'low').toLowerCase();
+    const riskCls = risk === 'critical' ? 'pill-rose' : (risk === 'high' ? 'pill-amber' : (risk === 'medium' ? 'pill-indigo' : 'pill-emerald'));
+
+    document.getElementById('d-badges').innerHTML =
+      `<span class="pill ${{riskCls}}">BLAST RISK: ${{escHtml(risk.toUpperCase())}}</span>` +
+      `<span class="pill pill-neutral">${{escHtml(String(pr.domain || 'unknown').toUpperCase())}}</span>` +
+      (pr.draft ? `<span class="pill pill-amber">AUTO-DRAFT PR</span>` : `<span class="pill pill-emerald">READY PR</span>`);
+    document.getElementById('d-title').textContent = pr.fix_unit_id + ' — ' + (imp.change_type || 'Security Remediation');
+    document.getElementById('d-sub').textContent = (imp.summary ? imp.summary + ' · ' : '') + pr.repo_url;
+
+    const linkEl = document.getElementById('d-pr-link');
+    if (pr.pr_url && (pr.pr_url.startsWith('http://') || pr.pr_url.startsWith('https://'))) {{
+      linkEl.href = pr.pr_url; linkEl.style.display = 'inline-flex';
+    }} else {{
+      linkEl.style.display = 'none';
     }}
-  </script>
+
+    const mkList = (title, items, tone) => {{
+      if (!items || !items.length) return '';
+      const bg = tone === 'rose' ? 'background:var(--rose-soft);border-color:var(--rose-border);'
+        : (tone === 'amber' ? 'background:var(--amber-soft);border-color:var(--amber-border);'
+        : (tone === 'emerald' ? 'background:var(--emerald-soft);border-color:var(--emerald-border);' : ''));
+      return `<div class="insp-box" style="${{bg}}"><div class="insp-kicker">${{escHtml(title)}}</div>` +
+        items.map((x) => `<div style="font-size:12.5px;margin-bottom:4px;">&bull; ${{escHtml(typeof x === 'string' ? x : JSON.stringify(x))}}</div>`).join('') +
+        `</div>`;
+    }};
+
+    const checks = imp.review_checklist || [];
+    const checklistHtml = checks.length
+      ? `<div class="insp-box"><div class="insp-kicker">Interactive Pre-Merge Developer Checklist</div>` +
+        checks.map((c) => `<label class="check-row"><input type="checkbox" onchange="this.nextSibling.classList.toggle('check-done', this.checked)" /><span>${{escHtml(c)}}</span></label>`).join('') +
+        `</div>`
+      : '';
+
+    const diffHtml = pr.patch_diff && pr.patch_diff.trim()
+      ? `<div class="diff-card"><div class="diff-hdr"><span class="mono">Proposed Patch Diff</span><span style="color:#7ee787;">Verified prior to PR</span></div><pre class="diff-lines">${{formatDiffHtml(pr.patch_diff)}}</pre></div>`
+      : '';
+
+    document.getElementById('d-body').innerHTML = `
+      <div class="stat-strip">
+        <div class="stat-mini"><div class="l">Peer Conflicts</div><div class="v" style="color:${{(imp.peer_conflicts || []).length ? 'var(--rose)' : 'var(--ink)'}};">${{(imp.peer_conflicts || []).length}}</div></div>
+        <div class="stat-mini"><div class="l">Warnings</div><div class="v" style="color:${{(imp.runtime_warnings || []).length ? 'var(--amber)' : 'var(--ink)'}};">${{(imp.runtime_warnings || []).length}}</div></div>
+        <div class="stat-mini"><div class="l">Call-Sites</div><div class="v">${{(imp.code_call_sites || []).length}}</div></div>
+        <div class="stat-mini"><div class="l">Linked Infra</div><div class="v">${{(imp.related_infra_refs || []).length}}</div></div>
+        <div class="stat-mini"><div class="l">Services</div><div class="v">${{(imp.downstream_services || []).length}}</div></div>
+      </div>
+      ${{mkList('Peer & Sibling Compatibility Conflicts', imp.peer_conflicts, 'rose')}}
+      ${{mkList('Potential Runtime & Breaking Effects', imp.runtime_warnings, 'amber')}}
+      ${{mkList('Parent & Dependent Packages', imp.parent_dependencies, '')}}
+      ${{mkList('Impacted Code Call-Sites', imp.code_call_sites, '')}}
+      ${{mkList('Linked Infrastructure & Deployments', imp.related_infra_refs, '')}}
+      ${{mkList('Cross-Service Consumers (Catalog)', imp.downstream_services, '')}}
+      <div class="two-col" style="margin-bottom:0;gap:12px;">
+        ${{mkList('Verified E2E by OpenRemedy', imp.verified_checks, 'emerald')}}
+        ${{mkList('Not Verified (Blind Spots)', imp.blind_spots, 'amber')}}
+      </div>
+      ${{checklistHtml}}
+      ${{diffHtml}}
+    `;
+    document.getElementById('impact-drawer').classList.add('open');
+  }}
+
+  // --- DOCS SECTION SWITCHER ---
+  function showDocSec(secId) {{
+    document.querySelectorAll('.doc-sec').forEach((s) => s.classList.toggle('active', s.id === 'doc-' + secId));
+    document.querySelectorAll('.doc-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.doc === secId));
+  }}
+
+  // --- CAMPAIGN & WAIVER ACTIONS ---
+  async function revokeWaiver(waiverId) {{
+    const toast = document.getElementById('sla-toast');
+    if (toast) toast.textContent = 'Revoking waiver ' + waiverId + '...';
+    const res = await fetch('/api/v1/waivers/' + encodeURIComponent(waiverId) + '/revoke', {{ method: 'POST' }});
+    if (res.ok) {{ if (toast) toast.textContent = 'Waiver revoked. Reloading...'; setTimeout(() => location.reload(), 600); }}
+  }}
+
+  async function campaignAction(campId, action) {{
+    const toast = document.getElementById('camp-toast');
+    if (toast) toast.textContent = 'Running ' + action + ' on ' + campId + '...';
+    const res = await fetch('/api/v1/campaigns/' + encodeURIComponent(campId) + '/' + action, {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{}}),
+    }});
+    if (res.ok) {{ if (toast) toast.textContent = 'Applied ' + action + '. Reloading...'; setTimeout(() => location.reload(), 650); }}
+    else {{ const d = await res.json(); if (toast) toast.textContent = 'Blocked: ' + (d.detail || res.status); }}
+  }}
+
+  // Initial hydrate for default landing tab (C-Level Exec View) + Connectors badge
+  loadExecutiveView();
+  loadConnectors();
+</script>
 </body>
-</html>"""
-
-
-def _render_attention_row(idx: int, p: dict[str, Any], esc: Any) -> str:
-    risk = str(p.get("risk_level") or "low").lower()
-    imp = p.get("impact") if isinstance(p.get("impact"), dict) else {}
-    change = str(imp.get("change_type") or f"{str(p.get('domain', 'remediation')).upper()} remediation")
-    n_conf = len(imp.get("peer_conflicts") or [])
-    n_warn = len(imp.get("runtime_warnings") or [])
-    summary_bits: list[str] = []
-    if n_conf:
-        summary_bits.append(f"{n_conf} peer conflict{'s' if n_conf != 1 else ''}")
-    if n_warn:
-        summary_bits.append(f"{n_warn} warning{'s' if n_warn != 1 else ''}")
-    impact_txt = " · ".join(summary_bits) if summary_bits else "Verified cleanly"
-    draft_tag = " <span class='tag draft'>DRAFT</span>" if bool(p.get("draft", False)) else ""
-    return (
-        f"<tr class='click-row' onclick='openImpact({idx})'>"
-        f"<td>"
-        f"  <div style='display:flex;align-items:center;'>"
-        f"    <span class='sev-dot {esc(risk)}'></span>"
-        f"    <span style='font-weight:600;color:var(--ink);'>{esc(change)}</span>"
-        f"  </div>"
-        f"  <div style='padding-left:15px;margin-top:2px;'>"
-        f"    <span class='mono code-chip'>{esc(str(p['fix_unit_id']))}</span> "
-        f"    <span class='muted-txt'>{esc(_short_pr_label(str(p.get('pr_url') or '')))}</span>"
-        f"  </div>"
-        f"</td>"
-        f"<td><span class='tag risk-{esc(risk)}'>{esc(risk.upper())}</span>{draft_tag}</td>"
-        f"<td class='muted-txt'>{esc(impact_txt)}</td>"
-        f"<td style='text-align:right;'><button class='link-btn' type='button' onclick='event.stopPropagation();openImpact({idx})'>Inspect &rarr;</button></td>"
-        f"</tr>"
-    )
+</html>
+"""
 
 
 def _render_full_pr_row(idx: int, p: dict[str, Any], esc: Any) -> str:
@@ -1920,316 +1815,300 @@ def _render_full_pr_row(idx: int, p: dict[str, Any], esc: Any) -> str:
     pr_url = str(p.get("pr_url") or "")
     imp = p.get("impact") if isinstance(p.get("impact"), dict) else {}
     change = str(imp.get("change_type") or f"{domain.upper()} remediation")
-    n_conf = len(imp.get("peer_conflicts") or [])
-    n_warn = len(imp.get("runtime_warnings") or [])
-    hint = (
-        f"{n_conf} conflict(s) · {n_warn} warning(s)"
-        if n_conf
-        else (f"{n_warn} runtime warning(s)" if n_warn else "Verified cleanly")
+    risk_pill = {"critical": "pill-rose", "high": "pill-amber", "medium": "pill-indigo", "low": "pill-emerald"}.get(risk, "pill-neutral")
+    draft_html = " <span class='pill pill-amber'>DRAFT</span>" if is_draft else ""
+    out_pill = "pill-emerald" if "merged" in outcome else ("pill-rose" if "reject" in outcome else "pill-neutral")
+    url_cell = (
+        f"<a class='btn-ghost' href='{esc(pr_url)}' target='_blank' rel='noopener noreferrer'>{esc(_short_pr_label(pr_url))} &#8599;</a>"
+        if pr_url.startswith(("http://", "https://"))
+        else f"<span class='mono'>{esc(_short_pr_label(pr_url))}</span>"
     )
-    draft_tag = " <span class='tag draft'>DRAFT</span>" if is_draft else ""
-    out_label = {
-        "open": "OPEN",
-        "merged": "MERGED",
-        "merged_as_is": "MERGED",
-        "merged_with_edits": "MERGED (EDITED)",
-        "closed_rejected": "REJECTED / VEX",
-    }.get(outcome, outcome.upper())
-    if pr_url.startswith(("http://", "https://")):
-        url_cell = (
-            f"<a class='pr-link' href='{esc(pr_url)}' target='_blank' rel='noopener noreferrer' "
-            f"title='{esc(pr_url)}' onclick='event.stopPropagation()'>{esc(_short_pr_label(pr_url))} &#8599;</a>"
-        )
-    else:
-        url_cell = f"<code class='mono'>{esc(_short_pr_label(pr_url))}</code>"
     search_blob = f"{p['fix_unit_id']} {p['repo_url']} {pr_url} {change} {domain} {risk}".lower()
+    fix_id = str(p.get("fix_unit_id") or "")
     return (
-        f"<tr class='click-row pr-row' data-idx='{idx}' data-risk='{esc(risk)}' data-domain='{esc(domain)}' "
-        f"data-outcome='{esc(outcome)}' data-search='{esc(search_blob)}' onclick='openImpact({idx})'>"
-        f"<td>"
-        f"  <div style='font-weight:700;color:var(--ink);'>{esc(change)}</div>"
-        f"  <div style='margin-top:2px;'><span class='mono code-chip'>{esc(str(p['fix_unit_id']))}</span> <span class='muted-txt'>{esc(str(p['repo_url']))}</span></div>"
-        f"</td>"
-        f"<td><span class='tag muted'>{esc(domain.upper())}</span></td>"
-        f"<td>"
-        f"  <div><span class='tag risk-{esc(risk)}'>{esc(risk.upper())}</span>{draft_tag}</div>"
-        f"  <div class='muted-txt' style='margin-top:2px;'>{esc(hint)}</div>"
-        f"</td>"
-        f"<td><span class='tag muted'>{esc(str(p['severity']).upper())}</span></td>"
-        f"<td><span class='tag status-{esc(outcome)}'>{esc(out_label)}</span></td>"
+        f"<tr class='pr-row' data-domain='{esc(domain)}' data-risk='{esc(risk)}' data-search='{esc(search_blob)}'>"
+        f"<td><div class='cell-primary'>{esc(change)}</div><div class='cell-secondary'><span class='mono code-chip'>{esc(fix_id)}</span> {esc(str(p['repo_url']))}</div></td>"
+        f"<td><span class='pill pill-neutral'>{esc(domain.upper())}</span></td>"
+        f"<td><span class='pill {risk_pill}'>{esc(risk.upper())}</span>{draft_html}</td>"
+        f"<td><span class='pill pill-neutral'>{esc(str(p.get('severity', 'medium')).upper())}</span></td>"
+        f"<td><span class='pill {out_pill}'>{esc(outcome.upper())}</span></td>"
         f"<td>{url_cell}</td>"
-        f"<td style='text-align:right;'><button class='link-btn' type='button' onclick='event.stopPropagation();openImpact({idx})'>Inspect Impact</button></td>"
+        f"<td style='text-align:right;white-space:nowrap;'>"
+        f"  <button class='btn' style='padding:4px 10px;font-size:12px;' type='button' onclick='openImpact({idx})'>Inspect Impact</button> "
+        f"  <button class='btn-ghost' type='button' onclick=\"openFocusedPRGraph('{esc(fix_id)}')\">Graph &rarr;</button>"
+        f"</td>"
         f"</tr>"
     )
 
 
-def _render_activity_feed(prs: list[dict[str, Any]], jobs: list[dict[str, Any]], esc: Any) -> str:
-    items: list[str] = []
-    for idx, p in enumerate(prs[:6]):
-        risk = str(p.get("risk_level") or "low").lower()
-        out = str(p.get("outcome") or "open").lower()
-        imp = p.get("impact") if isinstance(p.get("impact"), dict) else {}
-        pr_lbl = _short_pr_label(str(p.get("pr_url") or ""))
-        if out in {"merged", "merged_as_is", "merged_with_edits"}:
-            cls = "good"
-            title = f"{pr_lbl} merged & promoted to Fix-Memory"
-            sub = f"{p['fix_unit_id']} · {imp.get('change_type') or p.get('domain')}"
-        elif out == "closed_rejected":
-            cls = "info"
-            title = f"{pr_lbl} closed -> OpenVEX statement emitted"
-            sub = f"{p['fix_unit_id']} · {imp.get('summary') or 'Suppressed via OpenVEX'}"
-        elif risk == "critical":
-            cls = "crit"
-            title = f"Critical blast risk detected on {pr_lbl}"
-            conflicts = imp.get("peer_conflicts") or imp.get("runtime_warnings") or []
-            sub = str(conflicts[0])[:95] if conflicts else f"{p['fix_unit_id']} opened as Draft PR"
-        elif risk == "high":
-            cls = "warn"
-            title = f"High runtime impact flagged on {pr_lbl}"
-            warns = imp.get("runtime_warnings") or []
-            sub = str(warns[0])[:95] if warns else f"{p['fix_unit_id']} opened as Draft PR"
-        else:
-            cls = "info"
-            title = f"Auto-Draft PR opened ({pr_lbl})"
-            sub = f"{p['fix_unit_id']} · {imp.get('change_type') or p.get('domain')}"
-        ts = str(p.get("opened_at") or "")[:16].replace("T", " ")
-        items.append(
-            f"<div class='feed-item {cls}' onclick='openImpact({idx})'>"
-            f"  <div><div class='feed-title'>{esc(title)}</div><div class='feed-sub'>{esc(sub)}</div></div>"
-            f"  <div class='feed-time'>{esc(ts[11:] + ' UTC' if len(ts) >= 16 else 'live')}</div>"
-            f"</div>"
+def _render_job_row(j: dict[str, Any], esc: Any) -> str:
+    st = str(j.get("status") or "queued").lower()
+    st_pill = "pill-emerald" if st == "completed" else ("pill-rose" if st == "failed" else "pill-amber")
+    return (
+        f"<tr>"
+        f"<td class='mono'>{esc(str(j.get('id', '')))}</td>"
+        f"<td>{esc(str(j.get('repo_url', '')))}</td>"
+        f"<td><span class='pill pill-neutral'>{esc(str(j.get('source', '')))}</span></td>"
+        f"<td><span class='pill {st_pill}'>{esc(st.upper())}</span></td>"
+        f"<td class='mono'>{int(j.get('findings_count', 0))}</td>"
+        f"<td class='mono'>{int(j.get('prs_opened', 0))}</td>"
+        f"<td class='mono'>{esc(str(j.get('created_at', ''))[:19].replace('T', ' '))}</td>"
+        f"</tr>"
+    )
+
+
+def _render_domain_overview_rows(dom_counts: dict[str, int], dom_hc: dict[str, int], esc: Any) -> str:
+    catalog = [
+        ("package", "Packages (SCA)", "Trivy, OSV-Scanner, Grype, Maven, Gradle, npm, NuGet, Go, pip"),
+        ("container", "Containers", "Trivy, Copacetic, Multi-Stage Dockerfile Root-Cause"),
+        ("code", "Code (SAST)", "CodeQL SARIF, Semgrep, Local Ollama / OpenAI-Compat LLM"),
+        ("iac", "Infra-as-Code", "Checkov, Trivy Config, Terraform, Kubernetes, Helm"),
+        ("cloud", "Cloud Posture", "Prowler OCSF, Wiz / Qualys / Tenable YAML Mappers"),
+        ("api", "API Security", "Spectral OpenAPI 3.x, Traceable AI, Akamai API Security"),
+        ("cicd", "CI/CD Supply Chain", "GitHub Actions least-privilege & pinned SHA hardening"),
+        ("secrets", "Secrets", "Gitleaks with SecretRedactor zero-leak guardrails"),
+    ]
+    rows: list[str] = []
+    for key, label, scanners in catalog:
+        cnt = dom_counts.get(key, 0)
+        hc = dom_hc.get(key, 0)
+        rows.append(
+            f"<tr>"
+            f"<td class='cell-primary'>{esc(label)}</td>"
+            f"<td style='color:var(--muted);'>{esc(scanners)}</td>"
+            f"<td class='mono'>{cnt}</td>"
+            f"<td class='mono'>{hc}</td>"
+            f"<td><span class='pill pill-emerald'>Active</span></td>"
+            f"<td style='text-align:right;'><button class='btn-ghost' type='button' onclick=\"showPRsFiltered('{key}','')\">View PRs &rarr;</button></td>"
+            f"</tr>"
         )
-    if not items and jobs:
-        j = jobs[0]
-        items.append(
-            f"<div class='feed-item info'>"
-            f"  <div><div class='feed-title'>Job {esc(str(j['id']))} ({esc(str(j['status']))})</div>"
-            f"  <div class='feed-sub'>{esc(str(j['repo_url']))}</div></div>"
-            f"  <div class='feed-time'>live</div>"
-            f"</div>"
-        )
-    return "\n".join(items) or "<div class='empty-row'>No activity recorded yet.</div>"
+    return "\n".join(rows)
 
 
 def _render_campaign_cards(campaigns: list[dict[str, Any]], esc: Any) -> str:
     if not campaigns:
         return (
-            "<div class='panel-card'><div class='empty-row'>"
-            "No fleet remediation campaigns yet. Create one via "
-            "<code>openremedy campaign create --manifest examples/fleet-campaign.yaml</code> "
-            "or <code>POST /api/v1/campaigns</code>."
-            "</div></div>"
+            "<div class='panel' style='padding:26px;text-align:center;color:var(--muted);'>"
+            "No fleet remediation campaigns created yet. Run <code>openremedy discover</code> or <code>openremedy campaign create</code>."
+            "</div>"
         )
-
     cards: list[str] = []
     for c in campaigns:
         cid = str(c["id"])
         status = str(c.get("status") or "draft").lower()
         p = c.get("progress") or {}
         burndown = float(p.get("burndown_pct") or 0.0)
-        fail_pct = round(float(p.get("failure_rate") or 0.0) * 100.0, 1)
-        cap_pct = round(float(p.get("max_failure_rate") or 0.25) * 100.0, 1)
-        canary_ok = bool(p.get("canary_healthy", False))
-        status_cls = {
-            "active": "healthy",
-            "completed": "healthy",
-            "paused": "partial",
-            "aborted": "risk-critical",
-            "draft": "muted",
-        }.get(status, "muted")
-
-        chips = "".join(
-            f"<span class='mono code-chip' style='margin-right:4px;'>{esc(str(x))}</span>"
-            for x in ([*(c.get("target_cves") or []), *(c.get("target_domains") or [])])[:8]
-        )
-
-        wave_pills = "".join(
-            f"<div class='wave-pill'><strong>{esc(str(w['label']))}</strong> · "
-            f"{int(w['merged'])} merged · {int(w['pr_opened'])} open · "
-            f"{int(w['queued'])} queued · {int(w['pending'])} pending"
-            + (f" · <span style='color:var(--red);font-weight:700;'>{int(w['failed']) + int(w['rejected'])} failed</span>" if (int(w['failed']) + int(w['rejected'])) else "")
-            + "</div>"
-            for w in (p.get("waves") or [])
-        )
-
-        pause_html = (
-            f"<div class='camp-pause-banner'>&#9888; {esc(str(c['pause_reason']))}</div>"
-            if c.get("pause_reason")
-            else ""
-        )
-
-        # Action buttons (escaped campaign ID passed cleanly to JS)
+        st_pill = "pill-emerald" if status in {"active", "completed"} else ("pill-amber" if status == "paused" else "pill-neutral")
         btns: list[str] = []
-        if status in {"draft", "active"} and p.get("next_pending_wave") is not None:
-            btns.append(
-                f"<button class='btn btn-primary' type='button' "
-                f"onclick=\"campaignAction('{esc(cid)}','advance')\">Advance Wave &rarr;</button>"
-            )
+        if status in {"draft", "active"}:
+            btns.append(f"<button class='btn btn-primary' type='button' onclick=\"campaignAction('{esc(cid)}','advance')\">Advance Wave &rarr;</button>")
         if status == "active":
-            btns.append(
-                f"<button class='btn' type='button' "
-                f"onclick=\"campaignAction('{esc(cid)}','pause')\">Pause</button>"
-            )
-        elif status == "paused":
-            btns.append(
-                f"<button class='btn btn-primary' type='button' "
-                f"onclick=\"campaignAction('{esc(cid)}','resume')\">Resume</button>"
-            )
+            btns.append(f"<button class='btn' type='button' onclick=\"campaignAction('{esc(cid)}','pause')\">Pause</button>")
+        if status == "paused":
+            btns.append(f"<button class='btn btn-accent' type='button' onclick=\"campaignAction('{esc(cid)}','resume')\">Resume</button>")
 
-        rows: list[str] = []
+        t_rows = []
         for t in c.get("targets") or []:
-            tst = str(t.get("status") or "pending").lower()
-            t_cls = {
-                "merged": "healthy",
-                "pr_opened": "status-open",
-                "queued": "partial",
-                "failed": "risk-critical",
-                "rejected": "risk-critical",
-                "pending": "muted",
-            }.get(tst, "muted")
-            pr_url = str(t.get("pr_url") or "")
-            if pr_url.startswith(("http://", "https://")):
-                ref_html = (
-                    f"<a class='pr-link' href='{esc(pr_url)}' target='_blank' "
-                    f"rel='noopener noreferrer'>{esc(_short_pr_label(pr_url))} &#8599;</a>"
-                )
-            elif t.get("job_id"):
-                ref_html = f"<code class='mono'>{esc(str(t['job_id']))}</code>"
-            else:
-                ref_html = "<span class='muted-txt'>—</span>"
-
-            w_lbl = "Canary (0)" if int(t.get("wave") or 0) == 0 else f"Wave {int(t.get('wave') or 0)}"
-            rows.append(
-                f"<tr>"
-                f"<td><span class='tag muted'>{esc(w_lbl)}</span></td>"
-                f"<td><span style='font-weight:600;color:var(--ink);'>{esc(str(t['repo_url']))}</span></td>"
-                f"<td class='muted-txt'>{esc(str(t.get('owner') or '—'))}</td>"
-                f"<td><span class='tag {t_cls}'>{esc(tst.upper())}</span></td>"
-                f"<td class='mono'>{int(t.get('findings_remediated') or 0)} / {int(t.get('findings_initial') or 0)}</td>"
-                f"<td>{ref_html}</td>"
-                f"</tr>"
+            w_lbl = "Wave 0 (Canary)" if int(t.get("wave") or 0) == 0 else f"Wave {int(t.get('wave') or 0)}"
+            t_rows.append(
+                f"<tr><td class='mono'>{esc(w_lbl)}</td><td class='cell-primary'>{esc(str(t.get('repo_url', '')))}</td>"
+                f"<td>{esc(str(t.get('owner') or '—'))}</td><td><span class='pill pill-neutral'>{esc(str(t.get('status', 'pending')).upper())}</span></td>"
+                f"<td class='mono'>{int(t.get('findings_remediated') or 0)}/{int(t.get('findings_initial') or 0)}</td></tr>"
             )
-
         cards.append(
-            f"<div class='camp-card'>"
-            f"  <div class='camp-head'>"
-            f"    <div>"
-            f"      <div class='camp-title'>{esc(str(c['name']))} "
-            f"        <span class='mono code-chip' style='margin-left:6px;'>{esc(cid)}</span> "
-            f"        <span class='tag {status_cls}'>{esc(status.upper())}</span>"
-            f"      </div>"
-            f"      <div class='camp-meta'>{esc(str(c.get('description') or ''))}</div>"
-            f"      <div style='margin-top:6px;'>{chips}</div>"
-            f"    </div>"
-            f"    <div class='camp-actions'>{''.join(btns)}</div>"
+            f"<div class='panel'>"
+            f"  <div class='panel-head'>"
+            f"    <div><h2 class='panel-title'>{esc(str(c['name']))} <span class='mono code-chip'>{esc(cid)}</span> <span class='pill {st_pill}'>{esc(status.upper())}</span></h2>"
+            f"    <div class='panel-sub'>{esc(str(c.get('description') or ''))}</div></div>"
+            f"    <div style='display:flex;gap:6px;'>{''.join(btns)}</div>"
             f"  </div>"
-            f"  <div class='camp-body'>"
-            f"    <div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.8rem;'>"
-            f"      <span><strong>Org Burn-Down: {burndown:.1f}%</strong> "
-            f"        ({int(p.get('findings_remediated') or 0)}/{int(p.get('findings_initial') or 0)} findings · "
-            f"        {int(p.get('merged_repos') or 0)} merged, {int(p.get('pr_opened_repos') or 0)} open PR, "
-            f"        {int(p.get('total_repos') or 0)} repos)</span>"
-            f"      <span>Canary Gate: <strong style='color:{'var(--green)' if canary_ok else 'var(--amber)'};'>"
-            f"        {'HEALTHY' if canary_ok else 'PENDING'}</strong> &middot; "
-            f"        Failure Rate: <strong>{fail_pct}%</strong> (limit {cap_pct}%)</span>"
+            f"  <div style='padding:14px 20px;border-bottom:1px solid var(--border);background:var(--surface-subtle);'>"
+            f"    <div style='display:flex;justify-content:space-between;font-size:12.5px;'>"
+            f"      <span><strong>Org Burn-Down: {burndown:.1f}%</strong> ({int(p.get('findings_remediated') or 0)}/{int(p.get('findings_initial') or 0)} findings)</span>"
+            f"      <span>Failure Rate: <strong>{round(float(p.get('failure_rate') or 0.0)*100,1)}%</strong></span>"
             f"    </div>"
             f"    <div class='camp-bar'><div class='camp-fill' style='width:{min(100.0, burndown):.1f}%'></div></div>"
-            f"    <div class='wave-strip'>{wave_pills}</div>"
-            f"    {pause_html}"
             f"  </div>"
-            f"  <table>"
-            f"    <thead><tr><th>Wave</th><th>Repository</th><th>Owner</th><th>Status</th><th>Findings Burn-Down</th><th>PR / Job</th></tr></thead>"
-            f"    <tbody>{''.join(rows)}</tbody>"
-            f"  </table>"
+            f"  <table><thead><tr><th>Wave</th><th>Repository</th><th>Owner</th><th>Status</th><th>Burn-Down</th></tr></thead>"
+            f"  <tbody>{''.join(t_rows) or '<tr><td colspan=5 class=empty-row>No target repos.</td></tr>'}</tbody></table>"
             f"</div>"
         )
     return "\n".join(cards)
 
 
-def _render_sla_waivers_view(
-    sla: dict[str, Any],
-    waivers: list[dict[str, Any]],
-    esc: Any,
-) -> str:
+def _render_sla_waivers_view(sla: dict[str, Any], waivers: list[dict[str, Any]], esc: Any) -> str:
     comp = float(sla.get("sla_compliance_pct", 100.0))
     breached = int(sla.get("breached", 0))
-    at_risk = int(sla.get("at_risk", 0))
-    waived = int(sla.get("waived", 0))
     active_w = int(sla.get("waivers_active", 0))
     exp_soon = int(sla.get("waivers_expiring_soon", 0))
 
-    sla_rows: list[str] = []
-    for item in (sla.get("items") or [])[:30]:
-        st = str(item.get("sla_state") or "on_track").lower()
-        st_cls = {
-            "breached": "risk-critical",
-            "at_risk": "risk-high",
-            "waiver_expiring_soon": "partial",
-            "waived": "draft",
-            "met": "healthy",
-            "on_track": "healthy",
-        }.get(st, "muted")
-        days = float(item.get("days_remaining", 0.0))
-        days_lbl = f"{abs(days):.1f}d overdue" if days < 0 else f"{days:.1f}d left"
-        sla_rows.append(
-            f"<tr>"
-            f"<td><span class='mono code-chip'>{esc(str(item.get('fix_unit_id') or ''))}</span></td>"
-            f"<td>{esc(str(item.get('repo_url') or ''))}</td>"
-            f"<td><span class='tag muted'>{esc(str(item.get('severity') or 'medium').upper())}</span></td>"
-            f"<td><span class='tag {st_cls}'>{esc(st.replace('_', ' ').upper())}</span></td>"
-            f"<td class='mono'>{esc(days_lbl)}</td>"
-            f"<td class='mono'>{esc(str(item.get('due_at') or '')[:10])}</td>"
-            f"</tr>"
-        )
-    sla_tbody = "\n".join(sla_rows) or "<tr><td colspan='6' class='empty-row'>No tracked remediation deadlines yet.</td></tr>"
-
-    w_rows: list[str] = []
+    w_rows = []
     for w in waivers:
         wid = str(w.get("id") or "")
         st = str(w.get("effective_status") or w.get("status") or "active").lower()
-        st_cls = {"active": "healthy", "expired": "risk-critical", "revoked": "muted"}.get(st, "muted")
-        act_btn = (
-            f"<button class='link-btn' type='button' onclick=\"revokeWaiver('{esc(wid)}')\">Revoke</button>"
-            if st == "active"
-            else "<span class='muted-txt'>—</span>"
-        )
+        st_cls = "pill-emerald" if st == "active" else ("pill-rose" if st == "expired" else "pill-neutral")
+        act = f"<button class='btn-ghost' type='button' onclick=\"revokeWaiver('{esc(wid)}')\">Revoke</button>" if st == "active" else "—"
         w_rows.append(
-            f"<tr>"
-            f"<td><span class='mono code-chip'>{esc(wid)}</span></td>"
-            f"<td><span class='mono'>{esc(str(w.get('cve_or_rule_id') or ''))}</span></td>"
-            f"<td>{esc(str(w.get('repo_url') or '*'))}</td>"
-            f"<td>{esc(str(w.get('approved_by') or ''))} <span class='muted-txt'>{esc(str(w.get('ticket_id') or ''))}</span></td>"
-            f"<td class='muted-txt'>{esc(str(w.get('reason') or ''))}</td>"
-            f"<td><span class='tag {st_cls}'>{esc(st.upper())}</span></td>"
-            f"<td class='mono'>{esc(str(w.get('expires_at') or '')[:10])}</td>"
-            f"<td style='text-align:right;'>{act_btn}</td>"
-            f"</tr>"
+            f"<tr><td class='mono'>{esc(wid)}</td><td class='mono'>{esc(str(w.get('cve_or_rule_id') or ''))}</td>"
+            f"<td>{esc(str(w.get('repo_url') or '*'))}</td><td>{esc(str(w.get('approved_by') or ''))}</td>"
+            f"<td>{esc(str(w.get('reason') or ''))}</td><td><span class='pill {st_cls}'>{esc(st.upper())}</span></td>"
+            f"<td class='mono'>{esc(str(w.get('expires_at') or '')[:10])}</td><td style='text-align:right;'>{act}</td></tr>"
         )
-    w_tbody = "\n".join(w_rows) or (
-        "<tr><td colspan='8' class='empty-row'>No waivers registered. Create one via "
-        "<code>openremedy waiver create</code> or <code>POST /api/v1/waivers</code>.</td></tr>"
-    )
-
+    w_tbody = "\n".join(w_rows) or "<tr><td colspan='8' class='empty-row'>No waivers registered.</td></tr>"
     return (
-        f"<div class='metric-grid' style='margin-bottom:1.15rem;'>"
-        f"  <div class='m-card'><div class='m-label'>SLA Compliance</div>"
-        f"    <div class='m-val {'crit' if breached else 'good'}'>{comp:.1f}%</div>"
-        f"    <div class='m-sub'>{breached} breached &middot; {at_risk} at-risk &middot; {waived} waived</div></div>"
-        f"  <div class='m-card'><div class='m-label'>Active Waivers</div>"
-        f"    <div class='m-val blue'>{active_w}</div>"
-        f"    <div class='m-sub'>{exp_soon} expiring within 7d &middot; expired waivers auto-resurface</div></div>"
-        f"  <div class='m-card'><div class='m-label'>Default Policy Windows</div>"
-        f"    <div class='m-val' style='font-size:1.05rem;margin-top:0.25rem;'>KEV 3d · Crit 7d · High 30d</div>"
-        f"    <div class='m-sub'>Configurable per repo via <code>openremedy.yaml</code> <code>sla:</code></div></div>"
+        f"<div class='kpi-grid'>"
+        f"  <div class='kpi-card'><div class='kpi-lbl'>SLA Compliance</div><div class='kpi-val' style='color:{'var(--rose)' if breached else 'var(--emerald)'};'>{comp:.1f}%</div><div class='kpi-sub'>{breached} breached deadline(s)</div></div>"
+        f"  <div class='kpi-card'><div class='kpi-lbl'>Active Waivers</div><div class='kpi-val'>{active_w}</div><div class='kpi-sub'>{exp_soon} expiring within 7d</div></div>"
+        f"  <div class='kpi-card'><div class='kpi-lbl'>Tier-0 Crown Jewel SLA</div><div class='kpi-val' style='font-size:18px;'>24h KEV · 48h Crit</div><div class='kpi-sub'>Tighter automatic override</div></div>"
+        f"  <div class='kpi-card'><div class='kpi-lbl'>Standard Policy SLA</div><div class='kpi-val' style='font-size:18px;'>3d KEV · 7d Crit</div><div class='kpi-sub'>Configured via openremedy.yaml</div></div>"
         f"</div>"
-        f"<div class='panel-card' style='margin-bottom:1.15rem;'>"
-        f"  <div class='panel-header'><h2>Remediation SLA Deadlines</h2><span class='panel-count'>{len(sla.get('items') or [])} TRACKED</span></div>"
-        f"  <table><thead><tr><th>FixUnit</th><th>Repository</th><th>Sev</th><th>SLA State</th><th>Countdown</th><th>Due Date</th></tr></thead>"
-        f"  <tbody>{sla_tbody}</tbody></table>"
-        f"</div>"
-        f"<div class='panel-card'>"
-        f"  <div class='panel-header'><h2>Auditable Time-Bound Waivers</h2><span class='panel-count'>{len(waivers)} TOTAL</span></div>"
-        f"  <table><thead><tr><th>ID</th><th>CVE / Rule</th><th>Scope</th><th>Approver &amp; Ticket</th><th>Justification</th><th>Status</th><th>Expires</th><th style='text-align:right;'>Action</th></tr></thead>"
+        f"<div class='panel'>"
+        f"  <div class='panel-head'><div><h2 class='panel-title'>Auditable Time-Bound Waivers</h2><div class='panel-sub'>Expired waivers automatically re-surface findings in remediation runs</div></div><span class='panel-meta'>{len(waivers)} TOTAL</span></div>"
+        f"  <table><thead><tr><th>ID</th><th>CVE / Rule</th><th>Scope</th><th>Approver</th><th>Justification</th><th>Status</th><th>Expires</th><th style='text-align:right;'>Action</th></tr></thead>"
         f"  <tbody>{w_tbody}</tbody></table>"
         f"</div>"
     )
+
+
+def _render_metrics_view_html(
+    metrics: dict[str, Any],
+    sla_comp_pct: float,
+    merge_pct: float,
+    mttr_lbl: str,
+    inspected_pct: int,
+    peer_conflicts_total: int,
+    runtime_warnings_total: int,
+) -> str:
+    return f"""
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
+      <div style="font-size:13px;color:var(--muted);">Live control-plane telemetry exported natively in Prometheus format (<code>/metrics</code>) and JSON (<code>/api/v1/metrics</code>).</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn" href="/metrics" target="_blank" rel="noopener noreferrer">Raw Prometheus /metrics &#8599;</a>
+        <a class="btn" href="/api/v1/metrics" target="_blank" rel="noopener noreferrer">JSON /api/v1/metrics &#8599;</a>
+        <a class="btn btn-primary" href="https://qlucent.github.io/openremedy/enterprise-integrations/" target="_blank" rel="noopener noreferrer">SIEM &amp; Data Lake Docs &#8599;</a>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-lbl">Open / Merged PRs</div><div class="kpi-val">{int(metrics.get('open_prs', 0))} <span class="unit">open /</span> {int(metrics.get('merged_prs', 0))} <span class="unit">merged</span></div><div class="kpi-sub">Merge rate: {merge_pct}% &middot; Avg MTTR: {mttr_lbl}</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Blast Radius Guard</div><div class="kpi-val" style="color:var(--emerald);">{inspected_pct}%</div><div class="kpi-sub">{peer_conflicts_total} peer conflict(s) &middot; {runtime_warnings_total} runtime warnings</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">Fleet Campaign Burn-Down</div><div class="kpi-val">{float(metrics.get('campaign_burndown_avg_pct', 0.0)):.1f}%</div><div class="kpi-sub">{int(metrics.get('campaigns_active', 0))} active campaign(s)</div></div>
+      <div class="kpi-card"><div class="kpi-lbl">SLA &amp; OpenVEX</div><div class="kpi-val">{sla_comp_pct:.1f}% <span class="unit">SLA</span></div><div class="kpi-sub">{int(metrics.get('vex_suppressed_total', 0))} VEX suppressed &middot; {int(metrics.get('waivers_active', 0))} active waivers</div></div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel" style="margin-bottom:0;">
+        <div class="panel-head"><div><h2 class="panel-title">Prometheus Scrape Configuration</h2><div class="panel-sub">Add to prometheus.yml or Kubernetes ServiceMonitor</div></div><span class="panel-meta">PROMETHEUS</span></div>
+        <div style="padding:16px 20px;">
+          <pre class="code-block">scrape_configs:
+  - job_name: openremedy-control-plane
+    metrics_path: /metrics
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['openremedy.security.svc:8080']</pre>
+          <div style="font-size:12px;color:var(--muted);margin-top:10px;">
+            Exported gauges: <code>openremedy_prs_open</code>, <code>openremedy_pr_merge_rate</code>, <code>openremedy_mttr_seconds_avg</code>, <code>openremedy_campaigns_active</code>, <code>openremedy_campaign_burndown_avg_pct</code>, <code>openremedy_sla_breached_total</code>, <code>openremedy_waivers_active</code>.
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:0;">
+        <div class="panel-head"><div><h2 class="panel-title">External Telemetry Pipelines (SIEM &amp; Lakes)</h2><div class="panel-sub">Push CloudEvents v1.0 / OCSF directly to Splunk, Datadog, Elastic, or S3/Snowflake</div></div><span class="panel-meta">EVENT SINKS</span></div>
+        <div style="padding:16px 20px;">
+          <pre class="code-block">openremedy remediate --repo . --reports-dir ./reports \\
+  --event-sink-url https://splunk.corp:8088/services/collector/event \\
+  --event-sink-preset splunk_hec \\
+  --ndjson-sink ./security-lake \\
+  --event-format ocsf</pre>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" type="button" onclick="showView('connectors')">Configure Sinks in Connectors UI &rarr;</button>
+            <a class="btn-ghost" href="https://qlucent.github.io/openremedy/enterprise-integrations/#2-pluggable-enterprise-event-sinks-siem-data-lakes-webhooks" target="_blank" rel="noopener noreferrer">Full Integration Guide &#8599;</a>
+          </div>
+        </div>
+      </div>
+    </div>
+    """
+
+
+def _render_operator_docs_html() -> str:
+    return """
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
+      <div style="font-size:13px;color:var(--muted);">Built-in section-by-section operator handbook for OpenRemedy Control Plane &amp; CLI.</div>
+      <div style="display:flex;gap:8px;">
+        <a class="btn" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Swagger (/docs) &#8599;</a>
+        <a class="btn btn-primary" href="https://qlucent.github.io/openremedy/" target="_blank" rel="noopener noreferrer">Full Online Docs (GitHub Pages) &#8599;</a>
+      </div>
+    </div>
+
+    <div class="doc-grid">
+      <div class="doc-nav">
+        <button class="doc-nav-btn active" type="button" data-doc="quickstart" onclick="showDocSec('quickstart')">1. Quick Start &amp; Plug-and-Play</button>
+        <button class="doc-nav-btn" type="button" data-doc="exec" onclick="showDocSec('exec')">2. C-Level Exec &amp; Crown Jewels</button>
+        <button class="doc-nav-btn" type="button" data-doc="warroom" onclick="showDocSec('warroom')">3. War Room &amp; Fleet Campaigns</button>
+        <button class="doc-nav-btn" type="button" data-doc="graph" onclick="showDocSec('graph')">4. Dependency Graph &amp; Draft PRs</button>
+        <button class="doc-nav-btn" type="button" data-doc="connectors" onclick="showDocSec('connectors')">5. Connectors, Proxy &amp; Shadow Mode</button>
+        <button class="doc-nav-btn" type="button" data-doc="rbac" onclick="showDocSec('rbac')">6. OIDC RBAC, Audit &amp; SLA Waivers</button>
+      </div>
+
+      <div class="panel" style="padding:22px 24px;margin-bottom:0;">
+        <div id="doc-quickstart" class="doc-sec active">
+          <h2 style="margin-top:0;">1. Quick Start &amp; Plug-and-Play Setup</h2>
+          <p style="color:var(--ink-2);">Onboard any repository in under 3 minutes without writing custom integration code:</p>
+          <pre class="code-block"># 1. Auto-detect stack &amp; generate openremedy.yaml + CI workflow
+openremedy init --repo .
+
+# 2. Verify corporate proxy, Root CA, Git/SCM tokens, scanners &amp; LLM
+openremedy doctor --repo .
+
+# 3. Run in Audit-Only Shadow Mode first (0 PRs opened, executive Markdown report)
+openremedy remediate --repo . --reports-dir ./openremedy-reports \\
+  --shadow-mode --shadow-report shadow-readiness.md</pre>
+          <p style="font-size:13px;color:var(--muted);">Drop Trivy, SARIF (CodeQL), Checkov, Semgrep, OSV-Scanner, Grype, Gitleaks, Prowler, Spectral, or OCSF reports into <code>--reports-dir</code> — formats are auto-detected.</p>
+        </div>
+
+        <div id="doc-exec" class="doc-sec">
+          <h2 style="margin-top:0;">2. C-Level Exec View &amp; Crown Jewels</h2>
+          <p style="color:var(--ink-2);">Tag business-critical apps, APIs, containers, and cloud accounts as <strong>Tier-0 Crown Jewels</strong> or <strong>Tier-1 Mission Critical</strong> in the <strong>Crown Jewels</strong> tab or CLI:</p>
+          <pre class="code-block">openremedy crown-jewel add \\
+  --asset https://github.com/org/payments-checkout \\
+  --name "Payments Checkout API" --tier tier_0 \\
+  --attr internet-facing --attr pci-dss --owner vp-payments@company.com</pre>
+          <p style="font-size:13px;color:var(--muted);">Tagged Crown Jewels automatically enforce mandatory <strong>Auto-Draft PRs</strong>, tighter SLA deadlines (24h KEV / 48h Critical), Toxic Combination prioritization, and 1-click printable Board PDF briefs (<code>openremedy executive-brief</code>).</p>
+        </div>
+
+        <div id="doc-warroom" class="doc-sec">
+          <h2 style="margin-top:0;">3. War Room &amp; Canary Fleet Campaigns</h2>
+          <p style="color:var(--ink-2);">Use the dedicated <strong>War Room</strong> tab to search any CVE, package, app, API, or zero-day across your fleet and launch a Canary-first Fleet Campaign in 1 click:</p>
+          <pre class="code-block"># Discover all active GitHub Org / GitLab Group repos into a Wave-0 Canary manifest
+openremedy discover --github-org your-org --canary-count 2 --wave-size 10 --out fleet-campaign.yaml
+
+# Query instant exposure &amp; generate emergency campaign YAML
+openremedy zero-day --query openssl --db openremedy.db --campaign-out zeroday.yaml</pre>
+        </div>
+
+        <div id="doc-graph" class="doc-sec">
+          <h2 style="margin-top:0;">4. Dependency Graph &amp; Suggested Draft PRs</h2>
+          <p style="color:var(--ink-2);">Open <strong>Dependency Graph</strong> for two clean views (with a Light Isometric / Dark Factory toggle):</p>
+          <ul style="color:var(--ink-2);font-size:13.5px;">
+            <li><strong>Fleet Flow (Expand / Collapse):</strong> Starts collapsed cleanly; click any 3D asset cube to expand only its Draft PR tray and impacted dependency rings.</li>
+            <li><strong>Focused Draft PR Flow:</strong> Isolates a single PR (<code>01 DRAFT PR</code> &rarr; <code>02 TARGET ASSET</code> &rarr; <code>03 AFFECTED DEPS</code> &rarr; <code>04 CO-FIX GATE</code>) with the live <strong>Draft PR Diff</strong>, <strong>Impact &amp; Co-Fixes</strong>, and copyable <strong>Mermaid Evidence</strong> tabs on the right.</li>
+          </ul>
+        </div>
+
+        <div id="doc-connectors" class="doc-sec">
+          <h2 style="margin-top:0;">5. Enterprise Connectors, Commercial Scanners &amp; Proxy/CA</h2>
+          <p style="color:var(--ink-2);">Use the <strong>Connectors</strong> tab to add Wiz, Qualys, Tenable, Traceable AI, Akamai API, Splunk HEC, Datadog, Elastic, ServiceNow, Jira, Teams, Slack, PagerDuty, or local Ollama — and click <strong>Test</strong> to verify secret env vars and endpoints immediately.</p>
+          <pre class="code-block"># Zero-code commercial scanner YAML mapper example
+openremedy remediate --repo . \\
+  --mapper examples/mappers/wiz.yaml --mapped-report wiz-issues.json --dry-run</pre>
+        </div>
+
+        <div id="doc-rbac" class="doc-sec">
+          <h2 style="margin-top:0;">6. OIDC Reverse-Proxy RBAC, Audit Log &amp; Time-Bound Waivers</h2>
+          <p style="color:var(--ink-2);">Deploy <code>openremedy serve</code> behind Okta / Entra ID / oauth2-proxy with <code>OPENREMEDY_OIDC_ENABLED=true</code> to enforce <code>viewer</code>, <code>operator</code>, and <code>admin</code> roles. Every mutation is recorded to <code>GET /api/v1/audit</code>.</p>
+          <pre class="code-block">openremedy waiver create --cve CVE-2024-35195 --repo org/service \\
+  --approved-by ciso@company.com --expires-days 14 --reason "WAF mitigated"</pre>
+        </div>
+      </div>
+    </div>
+    """

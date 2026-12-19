@@ -133,6 +133,22 @@ class JobStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS connectors (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    endpoint_url TEXT NOT NULL DEFAULT '',
+                    auth_env_var TEXT NOT NULL DEFAULT '',
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'configured',
+                    last_tested_at TEXT,
+                    last_test_message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             existing_cols = {
@@ -635,6 +651,77 @@ class JobStore:
             )
             return cur.rowcount > 0
 
+    def upsert_connector(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        cid = str(data.get("id") or f"CON-{uuid.uuid4().hex[:8].upper()}")
+        name = str(data["name"]).strip()
+        category = str(data.get("category") or "scanner").strip().lower()
+        provider = str(data.get("provider") or "custom").strip().lower()
+        endpoint_url = str(data.get("endpoint_url") or "").strip()
+        auth_env_var = str(data.get("auth_env_var") or "").strip()
+        config_obj = dict(data.get("config") or {})
+        enabled = 1 if data.get("enabled", True) else 0
+        status = str(data.get("status") or ("configured" if enabled else "disabled"))
+        with self._connect() as conn:
+            existing = conn.execute("SELECT created_at, last_tested_at, last_test_message FROM connectors WHERE id = ?", (cid,)).fetchone()
+            created_at = existing["created_at"] if existing else now
+            last_tested_at = existing["last_tested_at"] if existing else None
+            last_test_msg = existing["last_test_message"] if existing else ""
+            conn.execute(
+                """
+                INSERT INTO connectors
+                (id, name, category, provider, endpoint_url, auth_env_var, config_json, enabled, status, last_tested_at, last_test_message, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    category = excluded.category,
+                    provider = excluded.provider,
+                    endpoint_url = excluded.endpoint_url,
+                    auth_env_var = excluded.auth_env_var,
+                    config_json = excluded.config_json,
+                    enabled = excluded.enabled,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (cid, name, category, provider, endpoint_url, auth_env_var, json.dumps(config_obj), enabled, status, last_tested_at, last_test_msg, created_at, now),
+            )
+            row = conn.execute("SELECT * FROM connectors WHERE id = ?", (cid,)).fetchone()
+        return _row_to_connector(row)
+
+    def list_connectors(self, category: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if category:
+                rows = conn.execute(
+                    "SELECT * FROM connectors WHERE category = ? ORDER BY category ASC, name ASC LIMIT ?",
+                    (category, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM connectors ORDER BY category ASC, name ASC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [_row_to_connector(r) for r in rows]
+
+    def get_connector(self, connector_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM connectors WHERE id = ?", (connector_id,)).fetchone()
+        return _row_to_connector(row) if row else None
+
+    def update_connector_test(self, connector_id: str, *, status: str, message: str) -> dict[str, Any] | None:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE connectors SET status = ?, last_tested_at = ?, last_test_message = ?, updated_at = ? WHERE id = ?",
+                (status, now, message, now, connector_id),
+            )
+            row = conn.execute("SELECT * FROM connectors WHERE id = ?", (connector_id,)).fetchone()
+        return _row_to_connector(row) if row else None
+
+    def delete_connector(self, connector_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM connectors WHERE id = ?", (connector_id,))
+            return cur.rowcount > 0
+
     def compute_metrics(self) -> dict[str, Any]:
         with self._connect() as conn:
             job_rows = conn.execute(
@@ -650,6 +737,27 @@ class JobStore:
 
     def render_prometheus_metrics(self) -> str:
         return _format_prometheus(self.compute_metrics())
+
+
+def _row_to_connector(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    raw = dict(row)
+    env_name = str(raw.get("auth_env_var") or "")
+    return {
+        "id": raw["id"],
+        "name": raw["name"],
+        "category": raw.get("category", "scanner"),
+        "provider": raw.get("provider", "custom"),
+        "endpoint_url": raw.get("endpoint_url", ""),
+        "auth_env_var": env_name,
+        "auth_env_present": bool(env_name and os.environ.get(env_name)),
+        "config": _load_json_field(raw.get("config_json"), {}),
+        "enabled": bool(raw.get("enabled", True)),
+        "status": raw.get("status", "configured"),
+        "last_tested_at": raw.get("last_tested_at"),
+        "last_test_message": raw.get("last_test_message", ""),
+        "created_at": raw.get("created_at", ""),
+        "updated_at": raw.get("updated_at", ""),
+    }
 
 
 def _row_to_crown_jewel(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -906,6 +1014,25 @@ class PostgresJobStore:
                         sla_override_json TEXT NOT NULL DEFAULT '{}',
                         notes TEXT NOT NULL DEFAULT '',
                         source TEXT NOT NULL DEFAULT 'manual',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS connectors (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        endpoint_url TEXT NOT NULL DEFAULT '',
+                        auth_env_var TEXT NOT NULL DEFAULT '',
+                        config_json TEXT NOT NULL DEFAULT '{}',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        status TEXT NOT NULL DEFAULT 'configured',
+                        last_tested_at TEXT,
+                        last_test_message TEXT NOT NULL DEFAULT '',
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
@@ -1430,6 +1557,83 @@ class PostgresJobStore:
                     "DELETE FROM crown_jewels WHERE id = %s OR asset_key = %s",
                     (asset_id_or_key, asset_id_or_key),
                 )
+                ok = cur.rowcount > 0
+            conn.commit()
+            return ok
+
+    def upsert_connector(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        cid = str(data.get("id") or f"CON-{uuid.uuid4().hex[:8].upper()}")
+        name = str(data["name"]).strip()
+        category = str(data.get("category") or "scanner").strip().lower()
+        provider = str(data.get("provider") or "custom").strip().lower()
+        endpoint_url = str(data.get("endpoint_url") or "").strip()
+        auth_env_var = str(data.get("auth_env_var") or "").strip()
+        config_obj = dict(data.get("config") or {})
+        enabled = 1 if data.get("enabled", True) else 0
+        status = str(data.get("status") or ("configured" if enabled else "disabled"))
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT created_at, last_tested_at, last_test_message FROM connectors WHERE id = %s", (cid,))
+                existing = cur.fetchone()
+                created_at = existing["created_at"] if existing else now
+                last_tested_at = existing["last_tested_at"] if existing else None
+                last_test_msg = existing["last_test_message"] if existing else ""
+                cur.execute(
+                    """
+                    INSERT INTO connectors
+                    (id, name, category, provider, endpoint_url, auth_env_var, config_json, enabled, status, last_tested_at, last_test_message, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = EXCLUDED.name,
+                        category = EXCLUDED.category,
+                        provider = EXCLUDED.provider,
+                        endpoint_url = EXCLUDED.endpoint_url,
+                        auth_env_var = EXCLUDED.auth_env_var,
+                        config_json = EXCLUDED.config_json,
+                        enabled = EXCLUDED.enabled,
+                        status = EXCLUDED.status,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (cid, name, category, provider, endpoint_url, auth_env_var, json.dumps(config_obj), enabled, status, last_tested_at, last_test_msg, created_at, now),
+                )
+                cur.execute("SELECT * FROM connectors WHERE id = %s", (cid,))
+                row = cur.fetchone()
+            conn.commit()
+        return _row_to_connector(row)
+
+    def list_connectors(self, category: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            if category:
+                cur.execute("SELECT * FROM connectors WHERE category = %s ORDER BY category ASC, name ASC LIMIT %s", (category, limit))
+            else:
+                cur.execute("SELECT * FROM connectors ORDER BY category ASC, name ASC LIMIT %s", (limit,))
+            rows = cur.fetchall()
+        return [_row_to_connector(r) for r in rows]
+
+    def get_connector(self, connector_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM connectors WHERE id = %s", (connector_id,))
+            row = cur.fetchone()
+        return _row_to_connector(row) if row else None
+
+    def update_connector_test(self, connector_id: str, *, status: str, message: str) -> dict[str, Any] | None:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE connectors SET status = %s, last_tested_at = %s, last_test_message = %s, updated_at = %s WHERE id = %s",
+                    (status, now, message, now, connector_id),
+                )
+                cur.execute("SELECT * FROM connectors WHERE id = %s", (connector_id,))
+                row = cur.fetchone()
+            conn.commit()
+        return _row_to_connector(row) if row else None
+
+    def delete_connector(self, connector_id: str) -> bool:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM connectors WHERE id = %s", (connector_id,))
                 ok = cur.rowcount > 0
             conn.commit()
             return ok
