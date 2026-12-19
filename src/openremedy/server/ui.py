@@ -560,6 +560,10 @@ def render_dashboard_html(
 
     <div class="sb-group">
       <div class="sb-label">Operations</div>
+      <button class="nav-item" type="button" data-nav="reports" onclick="showView('reports')">
+        <span class="nav-left"><span class="nav-dot"></span>Reports</span>
+        <span class="nav-count">PDF</span>
+      </button>
       <button class="nav-item" type="button" data-nav="connectors" onclick="showView('connectors')">
         <span class="nav-left"><span class="nav-dot"></span>Connectors</span>
         <span id="nav-conn-badge" class="nav-count">UI</span>
@@ -593,8 +597,6 @@ def render_dashboard_html(
         <div id="page-sub" class="top-sub">Crown Jewel risk posture, engineering velocity, bottleneck split &amp; waiver debt &middot; {esc(latest_ts)}</div>
       </div>
       <div class="top-actions">
-        <a class="btn" href="/api/v1/executive/brief?format=markdown" target="_blank" rel="noopener noreferrer">Export Markdown</a>
-        <a class="btn" href="/api/v1/executive/brief?format=html" target="_blank" rel="noopener noreferrer">Board Brief (PDF) &#8599;</a>
         <button class="btn btn-primary" type="button" onclick="openJobModal()">+ Trigger Job</button>
       </div>
     </header>
@@ -980,6 +982,174 @@ def render_dashboard_html(
         </div>
       </section>
 
+      <!-- ==================== VIEW 10: REPORTS CENTER & CUSTOM BUILDER ==================== -->
+      <section id="view-reports" class="view-section">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Ready-to-Export Report Presets</h2>
+              <div class="panel-sub">Board-ready Executive Briefs (1:1 match with C-Level Exec View), remediation ledgers, compliance audit packs &amp; fleet reports</div>
+            </div>
+            <span class="panel-meta">HTML / PDF &middot; MD &middot; CSV &middot; JSON</span>
+          </div>
+          <div style="padding:16px 18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;">
+            <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:var(--surface-subtle);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13.8px;color:var(--ink);">C-Level Executive Board Brief</strong>
+                <span class="pill pill-indigo">1:1 EXEC VIEW</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin:5px 0 11px;">Matches the live C-Level Exec View: KPIs, PR Review Bottlenecks, Risk-Acceptance Debt Ledger &amp; Toxic Combinations Spotlight.</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="button" onclick="runPresetReport('executive','html','tab')">Board Brief (PDF) &#8599;</button>
+                <button class="btn" type="button" onclick="runPresetReport('executive','markdown','download')">Export Markdown</button>
+                <button class="btn-ghost" type="button" onclick="runPresetReport('executive','html','preview')">Preview</button>
+              </div>
+            </div>
+
+            <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:var(--surface-subtle);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13.8px;color:var(--ink);">Vulnerability &amp; PR Remediation Ledger</strong>
+                <span class="pill pill-emerald">APPSEC / ENG</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin:5px 0 11px;">All verified PRs, matched CVEs, security domains, blast-radius risk levels &amp; peer dependency conflicts.</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="button" onclick="runPresetReport('remediation','html','tab')">Open PDF View &#8599;</button>
+                <button class="btn" type="button" onclick="runPresetReport('remediation','csv','download')">Download CSV</button>
+                <button class="btn-ghost" type="button" onclick="runPresetReport('remediation','html','preview')">Preview</button>
+              </div>
+            </div>
+
+            <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:var(--surface-subtle);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13.8px;color:var(--ink);">Compliance, SLA &amp; Audit Evidence</strong>
+                <span class="pill pill-amber">GRC / SOC2</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin:5px 0 11px;">SLA compliance %, expiring waivers with business justifications, connector health &amp; immutable RBAC audit log.</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="button" onclick="runPresetReport('compliance','html','tab')">Open PDF View &#8599;</button>
+                <button class="btn" type="button" onclick="runPresetReport('compliance','markdown','download')">Download MD</button>
+                <button class="btn-ghost" type="button" onclick="runPresetReport('compliance','html','preview')">Preview</button>
+              </div>
+            </div>
+
+            <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:var(--surface-subtle);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <strong style="font-size:13.8px;color:var(--ink);">Fleet Campaigns &amp; Blast-Radius Report</strong>
+                <span class="pill pill-neutral">SECOPS / SRE</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin:5px 0 11px;">Canary wave status, Shadow vs. Draft/Live execution modes, org burn-down &amp; flagged dependency conflicts.</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="button" onclick="runPresetReport('fleet','html','tab')">Open PDF View &#8599;</button>
+                <button class="btn" type="button" onclick="runPresetReport('fleet','json','download')">Download JSON</button>
+                <button class="btn-ghost" type="button" onclick="runPresetReport('fleet','html','preview')">Preview</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Custom Report Builder</h2>
+              <div class="panel-sub">Select exact sections, scope filters (domain, severity, asset tier, CVE/repo) &amp; output format for any stakeholder</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="q-chip" type="button" onclick="selectReportSections(['executive_kpis','bottlenecks','risk_acceptance','toxic_combinations'])">Exec Only</button>
+              <button class="q-chip" type="button" onclick="selectReportSections(['executive_kpis','risk_acceptance','connectors_audit'])">Audit / GRC</button>
+              <button class="q-chip" type="button" onclick="selectReportSections(['executive_kpis','bottlenecks','risk_acceptance','toxic_combinations','remediation_ledger','campaigns','dependency_risks','connectors_audit'])">Select All</button>
+            </div>
+          </div>
+          <div style="padding:16px 18px;">
+            <div class="form-grid" style="margin-bottom:14px;">
+              <div><label class="field-lbl">Custom Report Title</label><input id="rp-title" class="field-in" value="OpenRemedy Custom Security &amp; Remediation Report" /></div>
+              <div><label class="field-lbl">Prepared For / Audience</label><input id="rp-audience" class="field-in" value="CISO &amp; Engineering Leadership" /></div>
+              <div>
+                <label class="field-lbl">Output Format</label>
+                <select id="rp-format" class="field-in">
+                  <option value="html" selected>Printable HTML / PDF</option>
+                  <option value="markdown">Markdown (.md)</option>
+                  <option value="csv">CSV Remediation Ledger (.csv)</option>
+                  <option value="json">Structured JSON (.json)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl">Domain Filter</label>
+                <select id="rp-domain" class="field-in">
+                  <option value="">All Security Domains</option>
+                  <option value="package">Packages (SCA)</option>
+                  <option value="container">Containers</option>
+                  <option value="code">Code (SAST)</option>
+                  <option value="iac">Infra-as-Code</option>
+                  <option value="cloud">Cloud Posture</option>
+                  <option value="api">API Security</option>
+                  <option value="cicd">CI/CD Supply Chain</option>
+                  <option value="secrets">Secrets</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl">Minimum Severity</label>
+                <select id="rp-sev" class="field-in">
+                  <option value="">All Severities</option>
+                  <option value="critical">Critical Only</option>
+                  <option value="high">High &amp; Above</option>
+                  <option value="medium">Medium &amp; Above</option>
+                  <option value="low">Low &amp; Above</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl">Business Asset Tier</label>
+                <select id="rp-tier" class="field-in">
+                  <option value="">All Assets</option>
+                  <option value="crown_jewels">Crown Jewels (Tier-0 &amp; Tier-1)</option>
+                  <option value="tier_0">Tier-0 Crown Jewels Only</option>
+                  <option value="tier_1">Tier-1 Mission Critical Only</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="margin-bottom:14px;">
+              <label class="field-lbl">Keyword / CVE / Repository Filter (optional)</label>
+              <input id="rp-search" class="field-in" placeholder="e.g. CVE-2024, urllib3, openremedy-demo-app (leave blank for full fleet)" />
+            </div>
+
+            <div style="margin-bottom:14px;">
+              <label class="field-lbl">Include Sections</label>
+              <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:11px 13px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:8px;font-size:12.2px;">
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="executive_kpis" checked /> Executive KPIs</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="bottlenecks" checked /> PR Bottlenecks</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="risk_acceptance" checked /> Risk-Acceptance Debt</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="toxic_combinations" checked /> Toxic Combinations</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="remediation_ledger" /> PR &amp; CVE Ledger</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="campaigns" /> Fleet Campaigns</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="dependency_risks" /> Dependency Conflicts</label>
+                <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" class="rp-sec" value="connectors_audit" /> Connectors &amp; Audit</label>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button class="btn btn-primary" type="button" onclick="previewCustomReport()">Generate Live Preview</button>
+              <button class="btn btn-accent" type="button" onclick="openCustomReportTab()">Open Printable Tab / PDF &#8599;</button>
+              <button class="btn" type="button" onclick="downloadCustomReport()">Download Report File</button>
+              <span id="rp-status" style="font-size:12px;font-weight:600;color:var(--muted);"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Live Report Preview</h2>
+              <div id="rp-preview-sub" class="panel-sub">Click any Preset Preview or Generate Live Preview above</div>
+            </div>
+            <button class="btn-ghost" type="button" onclick="printReportPreview()">Print Preview &#8599;</button>
+          </div>
+          <div id="rp-preview-wrap" style="padding:14px 18px;background:var(--surface-subtle);">
+            <iframe id="rp-preview-frame" title="Report Preview" style="width:100%;height:620px;border:1px solid var(--border);border-radius:8px;background:#fff;"></iframe>
+            <pre id="rp-preview-text" class="code-block" style="display:none;max-height:560px;overflow:auto;margin:0;"></pre>
+          </div>
+        </div>
+      </section>
+
       <!-- ==================== VIEW 10: ENTERPRISE CONNECTORS (FULL CRUD) ==================== -->
       <section id="view-connectors" class="view-section">
         <div class="panel">
@@ -1199,6 +1369,7 @@ def render_dashboard_html(
   let LAST_WR_QUERY = '';
   let LAST_WR_EXPOSURE = null;
   let CURRENT_DRAWER_FIX_ID = '';
+  let REPORTS_LOADED = false;
 
   const VIEW_META = {{
     exec: ['C-Level Exec View', 'Crown Jewel risk posture, engineering velocity, bottleneck split & waiver debt'],
@@ -1210,6 +1381,7 @@ def render_dashboard_html(
     campaigns: ['Fleet Campaigns', 'Canary-first cross-repo waves, automatic failure-rate circuit breakers & CVE burn-down'],
     sla: ['SLA & Waivers', 'Policy-driven remediation deadlines and auditable expiring risk-acceptance waivers'],
     jobs: ['Jobs & Pipelines', 'Asynchronous remediation jobs queued via webhooks, CI pipelines, or manual triggers'],
+    reports: ['Reports & Custom Exports', 'Executive Board Briefs (1:1 C-Level match), compliance packs & custom filtered reports'],
     connectors: ['Connectors & Integrations', 'Zero-code UI configuration for Scanners, SCM, SIEM/Data Lake Sinks, ITSM/ChatOps & Local LLMs'],
     metrics: ['Metrics & Prometheus', 'Live control-plane telemetry, Prometheus scrape setup, Grafana PromQL & external SIEM guides'],
     docs: ['Operator Documentation', 'Section-by-section guide to operating OpenRemedy (CLI, UI, War Room, Graph, Connectors)'],
@@ -1247,6 +1419,7 @@ def render_dashboard_html(
     if (valid === 'jewels') loadCrownJewels();
     if (valid === 'graph') initGraphExplorer();
     if (valid === 'connectors') loadConnectors();
+    if (valid === 'reports' && !REPORTS_LOADED) {{ REPORTS_LOADED = true; runPresetReport('executive', 'html', 'preview'); }}
     if (valid === 'guardrails') loadAuditEvents();
   }}
 
@@ -2173,6 +2346,100 @@ def render_dashboard_html(
   function showDocSec(secId) {{
     document.querySelectorAll('.doc-sec').forEach((s) => s.classList.toggle('active', s.id === 'doc-' + secId));
     document.querySelectorAll('.doc-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.doc === secId));
+  }}
+
+  // --- REPORTS CENTER & CUSTOM REPORT BUILDER ---
+  function selectReportSections(sectionIds) {{
+    const set = new Set(sectionIds || []);
+    document.querySelectorAll('#view-reports input.rp-sec').forEach((cb) => {{ cb.checked = set.has(cb.value); }});
+  }}
+
+  function buildCustomReportUrl(formatOverride, download) {{
+    const secs = Array.from(document.querySelectorAll('#view-reports input.rp-sec:checked')).map((c) => c.value);
+    const fmt = formatOverride || (document.getElementById('rp-format').value || 'html');
+    const p = new URLSearchParams();
+    p.set('preset', 'custom');
+    if (secs.length) p.set('sections', secs.join(','));
+    const title = (document.getElementById('rp-title').value || '').trim();
+    const audience = (document.getElementById('rp-audience').value || '').trim();
+    const domain = (document.getElementById('rp-domain').value || '').trim();
+    const sev = (document.getElementById('rp-sev').value || '').trim();
+    const tier = (document.getElementById('rp-tier').value || '').trim();
+    const search = (document.getElementById('rp-search').value || '').trim();
+    if (title) p.set('title', title);
+    if (audience) p.set('audience', audience);
+    if (domain) p.set('domain', domain);
+    if (sev) p.set('min_severity', sev);
+    if (tier) p.set('tier', tier);
+    if (search) p.set('search', search);
+    p.set('format', fmt);
+    if (download) p.set('download', 'true');
+    return '/api/v1/reports/generate?' + p.toString();
+  }}
+
+  async function renderReportIntoPreview(url, fmt, label) {{
+    const st = document.getElementById('rp-status');
+    const sub = document.getElementById('rp-preview-sub');
+    const frame = document.getElementById('rp-preview-frame');
+    const pre = document.getElementById('rp-preview-text');
+    if (st) {{ st.style.color = '#2563eb'; st.textContent = 'Generating ' + fmt.toUpperCase() + ' preview...'; }}
+    const res = await fetch(url);
+    if (!res.ok) {{
+      if (st) {{ st.style.color = '#be123c'; st.textContent = 'Report error: HTTP ' + res.status; }}
+      return;
+    }}
+    const text = await res.text();
+    if (sub) sub.textContent = 'Previewing: ' + label + ' (' + fmt.toUpperCase() + ')';
+    if (fmt === 'html') {{
+      pre.style.display = 'none';
+      frame.style.display = 'block';
+      frame.srcdoc = text;
+    }} else {{
+      frame.style.display = 'none';
+      pre.style.display = 'block';
+      pre.textContent = text;
+    }}
+    if (st) {{ st.style.color = '#047857'; st.textContent = 'Preview ready (' + fmt.toUpperCase() + ')'; }}
+  }}
+
+  function runPresetReport(preset, fmt, action) {{
+    const p = new URLSearchParams({{ preset, format: fmt }});
+    if (action === 'download') p.set('download', 'true');
+    const url = '/api/v1/reports/generate?' + p.toString();
+    if (action === 'tab') {{
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }} else if (action === 'download') {{
+      window.location.href = url;
+    }} else {{
+      renderReportIntoPreview(url, fmt, preset.toUpperCase() + ' preset');
+    }}
+  }}
+
+  function previewCustomReport() {{
+    const fmt = document.getElementById('rp-format').value || 'html';
+    const title = (document.getElementById('rp-title').value || 'Custom Report').trim();
+    const url = buildCustomReportUrl(fmt, false);
+    renderReportIntoPreview(url, fmt, title);
+  }}
+
+  function openCustomReportTab() {{
+    const url = buildCustomReportUrl('html', false);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }}
+
+  function downloadCustomReport() {{
+    const fmt = document.getElementById('rp-format').value || 'html';
+    const url = buildCustomReportUrl(fmt, true);
+    window.location.href = url;
+  }}
+
+  function printReportPreview() {{
+    const frame = document.getElementById('rp-preview-frame');
+    if (frame && frame.style.display !== 'none' && frame.contentWindow) {{
+      frame.contentWindow.print();
+    }} else {{
+      openCustomReportTab();
+    }}
   }}
 
   // --- CAMPAIGN & WAIVER ACTIONS (KEEP ACTIVE TAB ON RELOAD!) ---

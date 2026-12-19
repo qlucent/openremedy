@@ -25,6 +25,15 @@ from openremedy.core.crown_jewels import (
     render_executive_brief_markdown,
 )
 from openremedy.core.dep_graph import build_fleet_topology_graph, build_pr_blast_graph
+from openremedy.core.reports import (
+    PRESET_META,
+    SECTION_LABELS,
+    ReportRequest,
+    build_report_context,
+    render_report_csv,
+    render_report_html,
+    render_report_markdown,
+)
 from openremedy.core.sla import SlaPolicy, WaiverRecord, summarize_sla_posture
 from openremedy.server.auth import EnterpriseAuthGuard, Role
 from openremedy.server.store import create_job_store
@@ -649,6 +658,101 @@ def create_app(
                 media_type="text/markdown; charset=utf-8",
             )
         return HTMLResponse(content=render_executive_brief_html(summary))
+
+    # --- Unified Executive, Operational & Custom Reports Engine ---
+    @app.get("/api/v1/reports/presets")
+    def list_report_presets() -> dict[str, Any]:
+        return {
+            "presets": list(PRESET_META.values()),
+            "sections": [{"id": k, "label": v} for k, v in SECTION_LABELS.items()],
+            "formats": ["html", "markdown", "json", "csv"],
+        }
+
+    def _render_custom_report_response(
+        req: ReportRequest,
+        *,
+        download: bool = False,
+        actor: Any | None = None,
+    ) -> Response:
+        prs, jewels, waivers, campaigns, m = _hydrate_executive_inputs()
+        connectors = store.list_connectors(limit=200)
+        audit_events = store.list_audit_events(limit=50)
+        ctx = build_report_context(
+            req,
+            prs=prs,
+            crown_jewels=jewels,
+            waivers=waivers,
+            campaigns=campaigns,
+            metrics=m,
+            connectors=connectors,
+            audit_events=audit_events,
+        )
+        fmt = (req.format or "html").strip().lower()
+        slug = "".join(c if c.isalnum() or c in {"-", "_"} else "-" for c in ctx["preset"].lower()) or "custom"
+        if actor is not None:
+            store.record_audit_event(
+                actor=actor.subject,
+                role=actor.role.value,
+                action="report.generated",
+                resource_type="report",
+                resource_id=slug,
+                details={"format": fmt, "sections": ctx["sections"], "filters": ctx["filters"]},
+            )
+        if fmt in {"md", "markdown"}:
+            headers = {"Content-Disposition": f'attachment; filename="openremedy-{slug}-report.md"'} if download else {}
+            return Response(content=render_report_markdown(ctx), media_type="text/markdown; charset=utf-8", headers=headers)
+        if fmt == "csv":
+            headers = {"Content-Disposition": f'attachment; filename="openremedy-{slug}-ledger.csv"'} if download else {}
+            return Response(content=render_report_csv(ctx), media_type="text/csv; charset=utf-8", headers=headers)
+        if fmt == "json":
+            import json as _json
+
+            headers = {"Content-Disposition": f'attachment; filename="openremedy-{slug}-report.json"'} if download else {}
+            return Response(
+                content=_json.dumps(ctx, indent=2, default=str),
+                media_type="application/json; charset=utf-8",
+                headers=headers,
+            )
+        headers = {"Content-Disposition": f'attachment; filename="openremedy-{slug}-report.html"'} if download else {}
+        return HTMLResponse(content=render_report_html(ctx), headers=headers)
+
+    @app.post("/api/v1/reports/generate")
+    def generate_custom_report_post(
+        req: ReportRequest,
+        request: Request,
+        download: bool = False,
+    ) -> Response:
+        actor = auth_guard.authenticate(request, Role.VIEWER)
+        return _render_custom_report_response(req, download=download, actor=actor)
+
+    @app.get("/api/v1/reports/generate")
+    def generate_custom_report_get(
+        request: Request,
+        preset: str = "executive",
+        sections: str = "",
+        domain: str = "",
+        min_severity: str = "",
+        tier: str = "",
+        search: str = "",
+        title: str = "",
+        audience: str = "",
+        format: str = "html",
+        download: bool = False,
+    ) -> Response:
+        actor = auth_guard.authenticate(request, Role.VIEWER)
+        sec_list = [s.strip() for s in sections.split(",") if s.strip()] if sections else []
+        req = ReportRequest(
+            title=title,
+            audience=audience,
+            preset=preset,
+            sections=sec_list,
+            domain=domain,
+            min_severity=min_severity,
+            tier=tier,
+            search=search,
+            format=format,
+        )
+        return _render_custom_report_response(req, download=download, actor=actor)
 
     @app.get("/api/v1/graph/topology")
     def graph_topology() -> dict[str, Any]:

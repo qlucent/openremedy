@@ -578,67 +578,135 @@ def render_executive_brief_markdown(summary: dict[str, Any]) -> str:
 
 
 def render_executive_brief_html(summary: dict[str, Any]) -> str:
-    """Render a clean, self-contained, print-to-PDF ready 1-page Executive Board Brief."""
+    """Render a print-to-PDF Executive Board Brief matching the live C-Level Exec View 1:1."""
     cj = summary["crown_jewel_posture"]
     tox = summary["toxic_combinations"]
     cto = summary["cto_velocity"]
     debt = summary["risk_acceptance_ledger"]
 
-    tox_rows = "".join(
-        f"<tr><td><strong>{html.escape(str(t['asset_name']))}</strong><br><small>{html.escape(str(t['tier_label']))}</small></td>"
-        f"<td>{html.escape(str(t['severity']).upper())}</td>"
-        f"<td>{html.escape(str(t['risk_level']).upper())}</td>"
-        f"<td><strong>{t['toxicity_score']}</strong>/100</td>"
-        f"<td>{html.escape(', '.join(t['factors']))}</td>"
-        f"<td>{html.escape(str(t['owner']))}</td></tr>"
-        for t in tox["items"][:10]
-    ) or "<tr><td colspan='6'>No active Toxic Combinations detected on Crown Jewels.</td></tr>"
+    total_cj = int(cj.get("tier_0_count", 0)) + int(cj.get("tier_1_count", 0))
+    posture_clr = "#047857" if float(cj.get("posture_score_pct", 0)) >= 80 else "#b45309"
+    wait_h = float(cto.get("open_pr_avg_wait_hours") or cto.get("mttm_hours_avg") or 0.0)
+    wait_lbl = f"{cto['mttm_hours_avg']}h" if float(cto.get("mttm_hours_avg") or 0) > 0 else f"{wait_h}h open"
 
-    waiver_rows = "".join(
-        f"<tr><td><code>{html.escape(str(w['id']))}</code></td>"
-        f"<td>{html.escape(str(w['cve_or_rule_id']))}</td>"
-        f"<td>{html.escape(str(w['repo_url']))}</td>"
-        f"<td>{html.escape(str(w['approved_by']))}</td>"
-        f"<td>{w['days_left']}d</td>"
-        f"<td>{html.escape(str(w['reason']))}</td></tr>"
-        for w in debt["entries"][:10]
-    ) or "<tr><td colspan='6'>No active risk-acceptance waivers.</td></tr>"
+    cj_badge = " <span class='pill pill-amber'>CJ</span>"
+    tox_rows_list: list[str] = []
+    for t in tox["items"][:12]:
+        factors_html = "".join(
+            f"<span class='pill pill-neutral' style='margin:1px 2px;'>{html.escape(str(f))}</span>"
+            for f in (t.get("factors") or [])[:3]
+        )
+        sev_cls = "pill-rose" if t["severity"] == "critical" else "pill-amber"
+        risk_cls = (
+            "pill-rose"
+            if t["risk_level"] == "critical"
+            else ("pill-amber" if t["risk_level"] == "high" else "pill-emerald")
+        )
+        score_val = int(t["toxicity_score"])
+        bar_clr = "#e11d48" if score_val >= 85 else "#d97706"
+        draft_lbl = " · DRAFT" if t.get("draft") else ""
+        tox_rows_list.append(
+            f"<tr><td><strong>{html.escape(str(t['asset_name']))}</strong>"
+            f"<div class='sub mono'>{html.escape(str(t.get('fix_unit_id') or ''))} &middot; {html.escape(str(t['tier_label']))}</div></td>"
+            f"<td><span class='pill {sev_cls}'>{html.escape(str(t['severity']).upper())}</span></td>"
+            f"<td><span class='pill {risk_cls}'>{html.escape(str(t['risk_level']).upper())}{draft_lbl}</span></td>"
+            f"<td><div class='meter'><div class='m-trk'><div class='m-fl' style='width:{score_val}%;background:{bar_clr};'></div></div><strong class='mono'>{score_val}</strong></div></td>"
+            f"<td>{factors_html}</td>"
+            f"<td>{html.escape(str(t['owner']))}</td></tr>"
+        )
+    tox_rows = "".join(tox_rows_list) or "<tr><td colspan='6' class='empty-row'>No active Toxic Combinations detected on Crown Jewels.</td></tr>"
+
+    waiver_rows_list: list[str] = []
+    for w in debt["entries"][:10]:
+        repo_short = html.escape(str(w["repo_url"]).split("/")[-1] or str(w["repo_url"]))
+        exp_cls = "pill-rose" if (w.get("expiring_soon") or w.get("expired")) else "pill-neutral"
+        waiver_rows_list.append(
+            f"<tr><td class='mono'>{html.escape(str(w['cve_or_rule_id']))}</td>"
+            f"<td>{repo_short}{cj_badge if w.get('is_crown_jewel') else ''}</td>"
+            f"<td>{html.escape(str(w['approved_by']))}</td>"
+            f"<td><span class='pill {exp_cls}'>{w['days_left']}d left</span></td></tr>"
+        )
+    waiver_rows = "".join(waiver_rows_list) or "<tr><td colspan='4' class='empty-row'>Zero active risk-acceptance waivers.</td></tr>"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>OpenRemedy Executive Security Brief</title>
+<title>OpenRemedy Executive Security &amp; Remediation Brief</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px auto; max-width: 960px; line-height: 1.5; }}
-  h1 {{ margin-bottom: 4px; color: #0f172a; }}
-  .meta {{ color: #64748b; font-size: 13px; margin-bottom: 24px; }}
-  .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }}
-  .card {{ border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; background: #f8fafc; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; color: #0f172a; background: #f8fafc; margin: 0; padding: 28px; line-height: 1.48; }}
+  .wrap {{ max-width: 1120px; margin: 0 auto; }}
+  .hdr {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; background: #0f172a; color: #f8fafc; padding: 20px 24px; border-radius: 12px; margin-bottom: 18px; }}
+  .hdr h1 {{ margin: 0 0 4px; font-size: 20px; letter-spacing: -0.02em; }}
+  .hdr-meta {{ font-size: 12.5px; color: #94a3b8; }}
+  .print-btn {{ background: #2563eb; color: #fff; border: none; border-radius: 7px; padding: 9px 15px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }}
+  .card {{ border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; background: #fff; }}
   .card .lbl {{ font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; font-weight: 600; }}
-  .card .val {{ font-size: 26px; font-weight: 700; margin-top: 4px; color: #1e293b; }}
-  .card .sub {{ font-size: 12px; color: #475569; margin-top: 2px; }}
-  h2 {{ font-size: 17px; margin-top: 24px; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; }}
-  table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }}
-  th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }}
-  th {{ background: #f1f5f9; font-weight: 600; color: #334155; }}
-  .print-btn {{ float: right; background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 600; }}
-  @media print {{ .print-btn {{ display: none; }} body {{ margin: 0; }} }}
+  .card .val {{ font-size: 25px; font-weight: 700; margin-top: 4px; color: #0f172a; }}
+  .card .sub {{ font-size: 12px; color: #64748b; margin-top: 3px; }}
+  .two-col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }}
+  .panel {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 16px; overflow: hidden; break-inside: avoid; }}
+  .two-col .panel {{ margin-bottom: 0; }}
+  .panel-head {{ padding: 12px 16px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; }}
+  .panel-title {{ margin: 0; font-size: 14.5px; font-weight: 700; }}
+  .panel-sub {{ font-size: 12px; color: #64748b; margin-top: 2px; }}
+  .panel-meta {{ font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #f1f5f9; color: #475569; }}
+  .metric-rows {{ padding: 6px 16px; }}
+  .m-row {{ display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #f1f5f9; font-size: 12.8px; color: #334155; }}
+  .m-row:last-child {{ border-bottom: none; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
+  th, td {{ text-align: left; padding: 9px 13px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }}
+  th {{ background: #f8fafc; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #64748b; font-weight: 600; }}
+  .sub {{ font-size: 11px; color: #64748b; margin-top: 2px; }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.8px; }}
+  .empty-row {{ text-align: center; color: #64748b; padding: 18px; }}
+  .pill {{ display: inline-block; font-size: 10.8px; font-weight: 600; padding: 2px 7px; border-radius: 99px; border: 1px solid transparent; white-space: nowrap; }}
+  .pill-emerald {{ background: #ecfdf5; color: #047857; border-color: #a7f3d0; }}
+  .pill-amber {{ background: #fffbeb; color: #b45309; border-color: #fde68a; }}
+  .pill-rose {{ background: #fff1f2; color: #be123c; border-color: #fecdd3; }}
+  .pill-neutral {{ background: #f1f5f9; color: #334155; border-color: #e2e8f0; }}
+  .meter {{ display: flex; align-items: center; gap: 7px; }}
+  .m-trk {{ width: 54px; height: 6px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }}
+  .m-fl {{ height: 100%; border-radius: 99px; }}
+  @media print {{ body {{ background: #fff; padding: 0; }} .print-btn {{ display: none; }} .hdr, .pill, .m-fl {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }} }}
 </style>
 </head>
 <body>
-  <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
-  <h1>OpenRemedy Executive Security &amp; Remediation Brief</h1>
-  <div class="meta">Generated {html.escape(summary['generated_at'])} &bull; Decision-Grade CISO / CTO Snapshot</div>
-  <div class="kpis">
-    <div class="card"><div class="lbl">Crown Jewel Posture</div><div class="val">{cj['posture_score_pct']}%</div><div class="sub">{cj['crown_jewels_exposed']} Tier-0/1 exposed</div></div>
-    <div class="card"><div class="lbl">Toxic Combinations</div><div class="val">{tox['count']}</div><div class="sub">High-risk attack paths</div></div>
-    <div class="card"><div class="lbl">CTO Velocity (ROI)</div><div class="val">{cto['estimated_eng_hours_saved']}h</div><div class="sub">Saved &bull; {cto['pr_merge_rate_pct']}% merge rate</div></div>
-    <div class="card"><div class="lbl">MTTVP vs. MTTM</div><div class="val">{cto['mttvp_minutes_avg']}m / {cto['mttm_hours_avg']}h</div><div class="sub">Auto-PR vs. Eng review</div></div>
+<div class="wrap">
+  <div class="hdr">
+    <div>
+      <h1>OpenRemedy Executive Security &amp; Remediation Brief</h1>
+      <div class="hdr-meta">Generated {html.escape(summary['generated_at'])} UTC &bull; C-Level Exec View Snapshot (1:1 Layout)</div>
+    </div>
+    <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
   </div>
-  <h2>Priority Toxic Combinations (Crown Jewels First)</h2>
-  <table><thead><tr><th>Asset</th><th>Severity</th><th>Blast Risk</th><th>Score</th><th>Risk Factors</th><th>Owner</th></tr></thead><tbody>{tox_rows}</tbody></table>
-  <h2>Risk-Acceptance &amp; Waiver Debt Ledger ({debt['active_waivers']} active &bull; {debt['expiring_within_14d']} expiring &le;14d)</h2>
-  <table><thead><tr><th>Waiver ID</th><th>CVE / Rule</th><th>Asset</th><th>Approved By</th><th>Days Left</th><th>Business Justification</th></tr></thead><tbody>{waiver_rows}</tbody></table>
+  <div class="kpis">
+    <div class="card"><div class="lbl">Crown Jewel Posture</div><div class="val" style="color:{posture_clr};">{cj['posture_score_pct']}%</div><div class="sub">{cj['crown_jewels_protected']}/{total_cj} Tier-0/1 protected &middot; {cj['crown_jewels_exposed']} exposed</div></div>
+    <div class="card"><div class="lbl">Toxic Combinations</div><div class="val" style="color:{'#be123c' if tox['count'] else '#047857'};">{tox['count']}</div><div class="sub">Crown Jewel + Exposure + Verified Fix</div></div>
+    <div class="card"><div class="lbl">Engineering Hours Saved</div><div class="val">{cto['estimated_eng_hours_saved']}h</div><div class="sub">{cto['pr_merge_rate_pct']}% approval &middot; {cto.get('pr_closure_rate_pct', 0)}% closed</div></div>
+    <div class="card"><div class="lbl">SLA Compliance</div><div class="val" style="color:{'#047857' if float(debt['sla_compliance_pct']) >= 90 else '#be123c'};">{debt['sla_compliance_pct']}%</div><div class="sub">{debt['active_waivers']} active waivers &middot; {debt['expiring_within_14d']} expiring &le;14d</div></div>
+  </div>
+  <div class="two-col">
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">PR Review Bottlenecks vs. Automation</h2><div class="panel-sub">Verified PR speed (MTTVP) vs. engineering review wait (MTTM)</div></div><span class="panel-meta">VELOCITY</span></div>
+      <div class="metric-rows">
+        <div class="m-row"><span>Automated Patch Generation (MTTVP)</span><span class="mono" style="color:#047857;font-weight:700;">{cto['mttvp_minutes_avg']}m</span></div>
+        <div class="m-row"><span>Engineering Review / Merge Wait</span><span class="mono" style="color:#b45309;font-weight:700;">{html.escape(wait_lbl)}</span></div>
+        <div class="m-row"><span>PR Merge Approval Rate</span><span class="mono" style="font-weight:700;">{cto['pr_merge_rate_pct']}% ({cto['pr_reject_revert_rate_pct']}% reject)</span></div>
+        <div class="m-row"><span>Noisy Findings Eliminated (VEX / Dedup)</span><span class="mono" style="font-weight:700;">{cto['noisy_prs_eliminated']}</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">Risk-Acceptance Debt Ledger</h2><div class="panel-sub">Approved expiring waivers &amp; Crown Jewel exceptions</div></div><span class="panel-meta">{debt['active_waivers']} ACTIVE</span></div>
+      <table><thead><tr><th>CVE / Rule</th><th>Asset</th><th>Approver</th><th>Expiry</th></tr></thead><tbody>{waiver_rows}</tbody></table>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><div><h2 class="panel-title">Toxic Combinations Spotlight</h2><div class="panel-sub">Crown Jewels combining Internet/Regulated exposure with verified fixes ready</div></div><span class="panel-meta">{tox['count']} PRIORITY RISKS</span></div>
+    <table><thead><tr><th>Business Asset</th><th>Severity</th><th>Blast Risk</th><th>Score</th><th>Risk Factors</th><th>Owner</th></tr></thead><tbody>{tox_rows}</tbody></table>
+  </div>
+</div>
 </body>
 </html>"""

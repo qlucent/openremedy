@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openremedy"
-version = "2.4.0"
+version = "2.5.0"
 description = "Open-source, scanner-agnostic, verification-gated E2E vulnerability remediation control plane (Packages, Containers, Code, IaC, CI/CD, API)."
 readme = "README.md"
 license = { text = "Apache-2.0" }

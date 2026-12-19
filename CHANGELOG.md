@@ -2,6 +2,13 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.5.0] - 2026-12-19
+
+### Added — Dedicated Operations Reports Center, Custom Report Builder & 1:1 Executive Board Brief
+- **Dedicated `Reports` Tab under `OPERATIONS` (`core/reports.py`, `/api/v1/reports/presets`, `GET/POST /api/v1/reports/generate`):** Consolidated all report exports out of the global topbar into a clean, dedicated **Reports & Custom Exports** tab (removing `Export Markdown` and `Board Brief (PDF)` from every non-report page header so only `+ Trigger Job` stays global).
+- **1:1 UI-Matched Executive Board Brief (`render_executive_brief_html` & `render_report_html`):** Upgraded the printable HTML/PDF Executive Brief to mirror the live **C-Level Exec View** 1:1 — 4 Executive KPI cards, 2-column **PR Review Bottlenecks vs. Automation** + **Risk-Acceptance Debt Ledger**, and **Toxic Combinations Spotlight** with toxicity score bars and color-coded risk pills.
+- **4 Ready-to-Export Presets + Custom Report Builder:** Choose from 4 stakeholder presets (**C-Level Executive Board Brief**, **Vulnerability & PR Remediation Ledger**, **Compliance, SLA & Audit Evidence**, **Fleet Campaigns & Blast-Radius Report**) or build custom reports by toggling any of 8 sections, scoping by Domain, Minimum Severity, Business Tier, and CVE/Repo keyword, previewing live in-tab, and exporting as **Printable HTML/PDF**, **Markdown (`.md`)**, **CSV (`.csv`)**, or **JSON (`.json`)**.
+
 ## [2.4.0] - 2026-12-19
 
 ### Added — Interactive Fleet Campaigns, Execution Mode Selectors (Shadow / Draft / Live) & Embedded Worker
