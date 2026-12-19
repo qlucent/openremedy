@@ -224,12 +224,14 @@ def query_zero_day_exposure(
         return {
             "query": "",
             "total_matches": 0,
+            "unique_repos_affected": 0,
             "crown_jewels_affected": 0,
             "internet_facing_affected": 0,
             "verified_prs_ready": 0,
             "items": [],
             "suggested_campaign": None,
         }
+    match_all = needle in {"*", "all"}
 
     items: list[dict[str, Any]] = []
     matched_repos: list[str] = []
@@ -240,6 +242,18 @@ def query_zero_day_exposure(
                 impact = json.loads(impact)
             except Exception:
                 impact = {}
+        findings = pr.get("findings") or []
+        cve_ids = list(pr.get("cve_ids") or [])
+        pkgs: list[str] = []
+        for f in findings:
+            if isinstance(f, dict):
+                cid = str(f.get("cve_id") or f.get("rule_id") or "").strip()
+                if cid and cid not in cve_ids:
+                    cve_ids.append(cid)
+                pkg = str(f.get("package_name") or "").strip()
+                if pkg and pkg not in pkgs:
+                    pkgs.append(pkg)
+
         haystack = " ".join(
             [
                 str(pr.get("fix_unit_id", "")),
@@ -247,15 +261,19 @@ def query_zero_day_exposure(
                 str(pr.get("domain", "")),
                 str(pr.get("pr_url", "")),
                 str(pr.get("patch_diff", "")),
+                " ".join(cve_ids),
+                " ".join(pkgs),
+                json.dumps(findings),
                 json.dumps(impact),
             ]
         ).lower()
-        if needle not in haystack:
+        if not match_all and needle not in haystack:
             continue
 
         repo_url = str(pr.get("repo_url", ""))
         jewel = match_crown_jewel(repo_url, jewels)
         tier = jewel.tier if jewel else BusinessTier.TIER_2
+        has_conflicts = bool((impact.get("peer_conflicts") or []) or (impact.get("runtime_warnings") or []))
         items.append(
             {
                 "repo_url": repo_url,
@@ -272,6 +290,9 @@ def query_zero_day_exposure(
                 "outcome": pr.get("outcome", "open"),
                 "pr_url": pr.get("pr_url"),
                 "draft": bool(pr.get("draft")),
+                "has_conflicts": has_conflicts,
+                "matched_cves": cve_ids[:8],
+                "matched_packages": pkgs[:6],
                 "verified_patch_ready": bool(pr.get("pr_url") or pr.get("patch_diff")),
             }
         )
@@ -449,12 +470,19 @@ def compute_executive_summary(
         )
     waiver_ledger.sort(key=lambda w: (not w["is_crown_jewel"], w["days_left"]))
 
+    all_open_ages = [age for ages in aging_by_owner.values() for age in ages]
+    open_avg_wait_hours = round(sum(all_open_ages) / len(all_open_ages), 1) if all_open_ages else 0.0
+    total_prs_n = len(prs)
+    closure_rate_pct = round((len(merged_prs) / total_prs_n) * 100.0, 1) if total_prs_n > 0 else 0.0
+    tier_2_3_count = max(0, len(jewels) - len(critical_jewels))
+
     return {
         "generated_at": now.isoformat(),
         "crown_jewel_posture": {
             "total_registered": len(jewels),
             "tier_0_count": len(tier_0_jewels),
             "tier_1_count": len(tier_1_jewels),
+            "tier_2_3_count": tier_2_3_count,
             "crown_jewels_exposed": len(exposed_cj_ids),
             "crown_jewels_protected": cj_clean,
             "posture_score_pct": cj_posture_pct,
@@ -467,10 +495,13 @@ def compute_executive_summary(
         "cto_velocity": {
             "mttvp_minutes_avg": mttvp_minutes_avg,
             "mttm_hours_avg": mttm_hours_avg,
+            "open_pr_avg_wait_hours": open_avg_wait_hours,
             "pr_merge_rate_pct": merge_rate_pct,
+            "pr_closure_rate_pct": closure_rate_pct,
             "pr_reject_revert_rate_pct": revert_rate_pct,
             "noisy_prs_eliminated": vex_suppressed,
             "estimated_eng_hours_saved": eng_hours_saved,
+            "total_prs_tracked": total_prs_n,
             "open_prs_waiting_review": len(open_prs),
             "merged_prs_total": len(merged_prs),
             "team_bottlenecks": bottlenecks[:8],

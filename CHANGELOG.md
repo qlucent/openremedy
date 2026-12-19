@@ -2,6 +2,14 @@
 
 All notable changes to **OpenRemedy** are documented in this file.
 
+## [2.3.1] - 2026-12-19
+
+### Fixed — E2E QA Audit Polish, Real CVE Indexing & Full Connector/Crown Jewel CRUD
+- **War Room Real CVE Indexing (`findings_json` in SQLite/PostgreSQL, `POST /api/v1/prs`, CLI publish):** Persist per-PR `cve_id`, `rule_id`, `package_name`, `scanner`, and `title` findings so searching any CVE (e.g. `CVE-2024-...`, `CVE-2023-...`) or wildcard (`*`) returns exact matched apps with CVE pills and honest patch status (`DRAFT · CONFLICT` / `DRAFT · REVIEW` / `READY PR`), plus active Quick Query chips and `Reset`.
+- **Zero-404 PR Links:** Render `shadow://` and `dry-run://` outcomes as clean `SHADOW PREVIEW` / `DRY-RUN` badges instead of dead external links.
+- **Full CRUD on Connectors & Crown Jewels:** Added inline **Edit** (in-place upsert preserving `id`, extra JSON config, and `Enabled` toggle) + `Cancel` on both **Connectors** and **Crown Jewels**, plus `+ Add Waiver` in **SLA & Waivers** and live **Recent Immutable Audit Events** in **Policy & Guardrails**.
+- **High-Contrast Sidebar & Zero-Overflow `1440px` Layout:** Brightened left sidebar typography and section headers for crisp readability, made the 4-stage Isometric Dependency Graph fluidly fit `1440px` with zero Stage 04 clipping, scoped `.tbl-wrap` around all tables, added dynamic PR filter counts (`Showing X of Y`), centered `+ Trigger Job` modal, formatted inline `<code>` pills (no raw backticks), and wired URL-hash tab persistence (`hashchange`).
+
 ## [2.3.0] - 2026-12-19
 
 ### Added & Refined — Enterprise UI Polish, Isometric Dependency Graph, Dedicated War Room & Connectors UI

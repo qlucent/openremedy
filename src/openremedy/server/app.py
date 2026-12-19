@@ -46,6 +46,7 @@ class RecordPRRequest(BaseModel):
     draft: bool = False
     impact: dict[str, Any] = Field(default_factory=dict)
     patch_diff: str = ""
+    findings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class CampaignActionRequest(BaseModel):
@@ -350,6 +351,7 @@ def create_app(
             draft=req.draft,
             impact=req.impact,
             patch_diff=req.patch_diff,
+            findings=req.findings,
         )
         store.record_audit_event(
             actor=actor.subject,
@@ -521,7 +523,15 @@ def create_app(
     @app.post("/api/v1/connectors", status_code=201)
     def upsert_connector(req: UpsertConnectorRequest, request: Request) -> dict[str, Any]:
         actor = auth_guard.authenticate(request, Role.OPERATOR)
-        saved = store.upsert_connector(req.model_dump())
+        payload = req.model_dump()
+        env_var = str(payload.get("auth_env_var") or "").strip()
+        if not payload.get("enabled", True):
+            payload["status"] = "disabled"
+        elif env_var and not os.getenv(env_var):
+            payload["status"] = "needs_attention"
+        else:
+            payload["status"] = "configured"
+        saved = store.upsert_connector(payload)
         store.record_audit_event(
             actor=actor.subject,
             role=actor.role.value,

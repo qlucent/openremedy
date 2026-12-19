@@ -155,10 +155,25 @@ def _publish_outcomes_to_control_plane(
     sent = 0
     with httpx.Client(timeout=15.0) as client:
         for o in outcomes:
-            if o.status not in {"pr_opened", "dry_run_verified"} or not o.pr_url:
+            if o.status not in {"pr_opened", "dry_run_verified", "shadow_verified"}:
                 continue
+            pr_url = o.pr_url or (f"shadow://{repo_url}/{o.fix_unit.id}" if o.status == "shadow_verified" else f"dry-run://{repo_url}/{o.fix_unit.id}")
+            compact_findings = [
+                {
+                    "cve_id": f.cve_id,
+                    "rule_id": f.rule_id,
+                    "package_name": f.package_name,
+                    "installed_version": f.installed_version,
+                    "fixed_version": f.fixed_version,
+                    "severity": f.severity.value,
+                    "scanner": f.scanner,
+                    "title": f.title,
+                    "is_kev": bool(f.is_kev),
+                }
+                for f in o.fix_unit.findings[:50]
+            ]
             payload = {
-                "pr_url": o.pr_url,
+                "pr_url": pr_url,
                 "repo_url": repo_url,
                 "fix_unit_id": o.fix_unit.id,
                 "severity": o.fix_unit.max_severity.value,
@@ -167,6 +182,7 @@ def _publish_outcomes_to_control_plane(
                 "draft": bool(o.draft),
                 "impact": o.impact.model_dump() if o.impact else {},
                 "patch_diff": o.patch.diff if o.patch else "",
+                "findings": compact_findings,
             }
             try:
                 resp = client.post(f"{base}/api/v1/prs", json=payload, headers=headers)
