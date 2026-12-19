@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -33,8 +34,11 @@ def test_dashboard_inline_js_parses_cleanly() -> None:
         js_path.unlink(missing_ok=True)
 
 
-@pytest.mark.asyncio
-async def test_shadow_mode_bypasses_open_pr_cap_and_worker_executes(tmp_path: Path) -> None:
+def test_shadow_mode_bypasses_open_pr_cap_and_worker_executes(tmp_path: Path) -> None:
+    asyncio.run(_run_shadow_mode_test(tmp_path))
+
+
+async def _run_shadow_mode_test(tmp_path: Path) -> None:
     db = tmp_path / "v24.db"
     app = create_app(db_path=db, max_open_prs_per_repo=1, enable_embedded_worker=False)
     transport = httpx.ASGITransport(app=app)
@@ -98,8 +102,11 @@ async def test_shadow_mode_bypasses_open_pr_cap_and_worker_executes(tmp_path: Pa
         assert data["jobs"][0]["result"]["reconciled_existing_prs"] == 1
 
 
-@pytest.mark.asyncio
-async def test_campaign_lifecycle_mode_switch_sync_abort_delete_and_ui(tmp_path: Path) -> None:
+def test_campaign_lifecycle_mode_switch_sync_abort_delete_and_ui(tmp_path: Path) -> None:
+    asyncio.run(_run_campaign_lifecycle_test(tmp_path))
+
+
+async def _run_campaign_lifecycle_test(tmp_path: Path) -> None:
     db = tmp_path / "v24_camp.db"
     app = create_app(db_path=db, max_open_prs_per_repo=1, enable_embedded_worker=True)
     transport = httpx.ASGITransport(app=app)
